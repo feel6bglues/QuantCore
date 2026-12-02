@@ -246,7 +246,7 @@ class MultiTierRiskParityAllocator:
                     avail = t - int(starts[j])
                     if avail < 20:
                         # Cold-start: use fallback or inverse of active count
-                        raw_scores[pos] = float(fallback_weights[j]) if fallback_weights is not None else (1.0 / n_act)
+                        raw_scores[pos] = float(fallback_weights[int(j)]) if fallback_weights is not None else (1.0 / n_act)
                     else:
                         v_win = min(self.vol_window, avail)
                         r_v = ret[t - v_win : t, j]
