@@ -7,6 +7,7 @@ from .pit_metadata import PITInterval, PITIntervalStore
 from .storage import LakeStorageManager
 from .tdxdata_adapter import (
     HAConnectionPool,
+    ProcessUniversePool,
     ServerNode,
     TdxDataFastAdapter,
     UniverseTdxPool,
@@ -35,6 +36,7 @@ __all__ = [
     "ServerNode",
     "TdxDataFastAdapter",
     "UniverseTdxPool",
+    "ProcessUniversePool",
     "load_tdx_nodes_from_cfg",
     "UniQuantImporter",
     "fetch_quarterly_financials",

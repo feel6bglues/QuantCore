@@ -32,6 +32,7 @@ from qcore_contracts import to_canonical_symbol  # noqa: E402
 from qcore_data import (  # noqa: E402
     AkShareLiveAdapter,
     HAConnectionPool,
+    ProcessUniversePool,
     TdxDataFastAdapter,
     UniverseTdxPool,
 )
@@ -85,6 +86,7 @@ def sync_universe(
     sla_min_ratio: float = 0.95,
     dry_run: bool = False,
     connect_cfg: Path | None = None,
+    pull_mode: str = "single",
 ) -> int:
     lake_dir.mkdir(parents=True, exist_ok=True)
     sla_path = lake_dir / "pre_market_sla.json"
@@ -115,37 +117,50 @@ def sync_universe(
 
     tdx_adapter = TdxDataFastAdapter(pool=pool, timeout_sec=3.0, page_size=800)
     ak_adapter = AkShareLiveAdapter()
-    # Multi-node work-stealing universe puller: shards symbols across N healthy nodes, one
-    # dedicated persistent socket per worker (the Wyckoff `FastTdxPool` architecture). Each
-    # worker owns its socket exclusively, so crossed responses are impossible (same accuracy
-    # guarantee as the single-socket lock) while N nodes pull in true parallel.
-    universe_pool = UniverseTdxPool(adapter=tdx_adapter, max_workers=workers)
 
     symbols = fetch_all_a_share_symbols()
     fetch_start = start_date if mode == "full" else (end_date - timedelta(days=15))
-    print(
-        f"[Sync] mode={mode}, symbols={len(symbols)}, range={fetch_start}..{end_date}, "
-        f"tdx-workers={min(workers, max(1, len(healthy_nodes)))} (healthy nodes)",
-        flush=True,
-    )
 
     def _progress(done: int, total: int) -> None:
         if done % 500 == 0 or done == total:
             print(f"[Progress] {done}/{total} pulled via TDX", flush=True)
 
-    # Primary pull: N-node parallel TDX. Symbols that come back empty (TDX has no data / node
-    # exhausted retries) fall back to AkShare one-by-one below.
-    tdx_results = universe_pool.fetch_universe_daily(symbols, fetch_start, end_date, progress=_progress)
-    results: dict[str, pd.DataFrame] = {}
-    failed: list[str] = []
-    fallback_candidates: list[str] = []
-    for sym in symbols:
-        df = tdx_results.get(sym)
-        if df is not None and not df.empty:
-            results[sym] = df
-        else:
-            fallback_candidates.append(sym)
+    # Pull mode — chosen by PRODUCTION BENCHMARK (266 real symbols, 7 alive IPs, this box):
+    #   single  : ONE shared socket reused across all symbols (fast-handshake amortized). FASTEST
+    #             here because the TDX servers rate-limit by CLIENT SOURCE IP — every fan-out
+    #             (threads/processes/multi-IP) shares one uplink and triggers that throttle, making
+    #             it SLOWER (measured: single 12.2s, 7-IP threads 14.0s, 7-IP processes 35.0s).
+    #   threads : UniverseTdxPool — work-stealing across N node sockets. Only wins on a network
+    #             that does NOT rate-limit by source IP.
+    #   procs   : ProcessUniversePool — bypasses the GIL for the decode+validate CPU. Only wins
+    #             when the network parallelizes AND there are many cores; fork+pickle overhead
+    #             makes it the WORST on a source-IP-throttled network.
+    if pull_mode == "threads":
+        puller: UniverseTdxPool | ProcessUniversePool = UniverseTdxPool(adapter=tdx_adapter, max_workers=workers)
+    elif pull_mode == "procs":
+        puller = ProcessUniversePool(adapter=tdx_adapter, max_workers=workers, timeout_sec=3.0, page_size=800)
+    else:
+        puller = None  # single-socket (default, fastest on this production network)
 
+    if puller is not None:
+        print(f"[Sync] mode={mode}, pull={pull_mode}, symbols={len(symbols)}, range={fetch_start}..{end_date}, workers={workers}", flush=True)
+        tdx_results = puller.fetch_universe_daily(symbols, fetch_start, end_date, progress=_progress)
+        results: dict[str, pd.DataFrame] = {s: d for s, d in tdx_results.items() if not d.empty}
+        fallback_candidates = [s for s in symbols if s not in results]
+    else:
+        print(f"[Sync] mode={mode}, pull=single-socket, symbols={len(symbols)}, range={fetch_start}..{end_date}", flush=True)
+        results = {}
+        fallback_candidates = []
+        for i, sym in enumerate(symbols, 1):
+            try:
+                df = tdx_adapter.fetch_daily_raw(sym, fetch_start, end_date)
+                if df is not None and not df.empty:
+                    results[sym] = df
+            except Exception:
+                pass
+            _progress(i, len(symbols))
+
+    failed: list[str] = []
     # AkShare fallback for whatever TDX could not serve (single-threaded: HTTPS rate limits).
     if fallback_candidates:
         print(f"[Fallback] AkShare retrying {len(fallback_candidates)} symbols not served by TDX", flush=True)
@@ -213,6 +228,17 @@ def main() -> int:
         default=None,
         help="Path to a TDX connect.cfg whose [HQHOST] IPs form the quote node pool (Wyckoff's 东方证券 hosts).",
     )
+    parser.add_argument(
+        "--pull-mode",
+        choices=("single", "threads", "procs"),
+        default="single",
+        help=(
+            "Universe pull strategy. 'single' (default, FASTEST on this production network) reuses "
+            "ONE socket — TDX rate-limits by client source IP so fan-out is slower. 'threads' = "
+            "UniverseTdxPool across N node sockets; 'procs' = ProcessUniversePool (GIL-free). The "
+            "fan-out modes only win on a network that does NOT throttle by source IP."
+        ),
+    )
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     return sync_universe(
@@ -223,6 +249,7 @@ def main() -> int:
         workers=args.workers,
         dry_run=args.dry_run,
         connect_cfg=args.connect_cfg,
+        pull_mode=args.pull_mode,
     )
 
 

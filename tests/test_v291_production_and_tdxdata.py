@@ -14,6 +14,7 @@ from qcore_contracts import DeterministicGateVerdict, FundamentalFactorSnapshot,
 from qcore_data.adapters import DualSourceMarketAdapter
 from qcore_data.tdxdata_adapter import (
     HAConnectionPool,
+    ProcessUniversePool,
     ServerNode,
     TdxDataFastAdapter,
     UniverseTdxPool,
@@ -23,6 +24,28 @@ from qcore_data.tdxdata_adapter import (
     parse_index_bar_tail,
     parse_index_bars_response,
 )
+
+
+# Module-level so it is PICKLABLE — `ProcessUniversePool` ships the client_factory to worker
+# processes, and a class defined inside a test method cannot be pickled (no stable qualname).
+class _ModuleStoreClient:
+    """Fake TDX client backed by a module-level bar store (shared across all worker processes)."""
+
+    BAR_STORE: dict[str, list[dict]] = {}
+
+    def __init__(self, host: str, port: int, timeout: float) -> None:
+        self.host = host
+
+    def connect(self) -> bool:
+        return True
+
+    def bars(self, category, code, start=0, count=100, market=None):
+        if start > 0:
+            return []
+        return [dict(r) for r in _ModuleStoreClient.BAR_STORE.get(code, [])]
+
+    def close(self) -> None:
+        pass
 
 
 class TestV291TdxDataAdaptersAndCoverage(unittest.TestCase):
@@ -440,6 +463,49 @@ class TestV291TdxDataAdaptersAndCoverage(unittest.TestCase):
         self.assertGreaterEqual(len(nodes), 5, f"expected the 10-host 东方证券 pool, got {len(nodes)}")
         self.assertTrue(all(":" not in n.host for n in nodes), "no IPv6 literals should survive")
         self.assertTrue(all(n.port == 7709 for n in nodes))
+
+    def test_process_universe_pool_matches_single_symbol_bar_for_bar(self):
+        """ProcessUniversePool must yield IDENTICAL frames to the single-symbol path.
+
+        The process pool shards symbols across worker processes, each running the full per-symbol
+        pipeline (fetch + decode + clean + validate) on its own core. Accuracy is invariant to the
+        concurrency model, so every pooled frame must equal the single-socket frame bar-for-bar.
+        Uses a MODULE-LEVEL client factory (`_ModuleStoreClient`) because the factory is pickled
+        to each worker process — a method-local class would fail to pickle.
+        """
+        _ModuleStoreClient.BAR_STORE = {
+            "600519": [
+                {"datetime": "2026-11-27 15:00", "open": 10.2, "high": 10.6, "low": 10.1, "close": 10.5, "vol": 1500, "amount": 1560000.0},
+                {"datetime": "2026-11-26 15:00", "open": 10.0, "high": 10.5, "low": 9.9, "close": 10.2, "vol": 1000, "amount": 1020000.0},
+            ],
+            "000001": [
+                {"datetime": "2026-11-27 15:00", "open": 12.0, "high": 12.3, "low": 11.9, "close": 12.1, "vol": 2000, "amount": 2400000.0},
+            ],
+            "300750": [
+                {"datetime": "2026-11-27 15:00", "open": 50.0, "high": 51.0, "low": 49.5, "close": 50.5, "vol": 800, "amount": 40000000.0},
+            ],
+        }
+        try:
+            nodes = [
+                ServerNode("A", "10.0.0.1", 7709, latency_ms=5.0),
+                ServerNode("B", "10.0.0.2", 7709, latency_ms=6.0),
+                ServerNode("C", "10.0.0.3", 7709, latency_ms=7.0),
+            ]
+            pool = HAConnectionPool(nodes=nodes)
+            single_adapter = TdxDataFastAdapter(pool=pool, client_factory=_ModuleStoreClient)
+            pool_adapter = TdxDataFastAdapter(pool=pool, client_factory=_ModuleStoreClient)
+            procs = ProcessUniversePool(adapter=pool_adapter, max_workers=3, timeout_sec=3.0, page_size=800)
+            syms = ["600519.SH", "000001.SZ", "300750.SZ"]
+            out = procs.fetch_universe_daily(syms, date(2026, 11, 1), date(2026, 12, 1))
+
+            self.assertEqual(set(out.keys()), set(syms))
+            for sym in syms:
+                self.assertFalse(out[sym].empty, f"{sym} should be served")
+                single = single_adapter.fetch_daily_raw(sym, date(2026, 11, 1), date(2026, 12, 1)).sort_values("date").reset_index(drop=True)
+                pooled = out[sym].sort_values("date").reset_index(drop=True)
+                pd.testing.assert_frame_equal(single, pooled)
+        finally:
+            _ModuleStoreClient.BAR_STORE = {}
 
     def test_visual_renderer_and_harness_bridge_coverage(self):
         with tempfile.TemporaryDirectory() as tmp:

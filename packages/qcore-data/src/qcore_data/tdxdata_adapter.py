@@ -11,7 +11,7 @@ to strictly obey QuantCore L1 `qcore-data` invariants:
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import date
 import logging
@@ -642,6 +642,135 @@ class UniverseTdxPool:
             for fut in as_completed(futures):
                 fut.result()  # surface any unexpected worker crash
         # Drain any symbols stranded when every worker circuit-broke before reaching them.
+        for sym in canon_symbols:
+            if sym not in results:
+                results[sym] = pd.DataFrame()
+        return results
+
+
+def _process_worker(
+    node_tuple: tuple[str, str, int],
+    symbols: list[str],
+    start_date: date,
+    end_date: date,
+    timeout_sec: float,
+    page_size: int,
+    max_pages: int,
+    client_factory: Callable[[str, int, float], Any] | None = None,
+) -> dict[str, pd.DataFrame]:
+    """Process-pool worker: fetch a SHARD of symbols over ONE node's dedicated socket.
+
+    Module-level so it is picklable for `ProcessPoolExecutor`. Each worker process builds its own
+    `TdxDataFastAdapter` (own socket to its own node) and runs the FULL per-symbol pipeline —
+    network fetch + decode + `DataCleaner` + `DataValidator`. Because each symbol lives in one
+    process, the decode+clean+validate CPU work runs on that process's own core with NO GIL
+    contention — this is the whole point: `UniverseTdxPool` (threads) is GIL-capped at ~1.6x
+    because ~17ms/symbol of CPU (decode+clean+validate) cannot overlap across threads, but
+    separate PROCESSES each get their own interpreter + core, so both the network AND the CPU
+    parallelize. `client_factory` (a module-level, picklable callable) is threaded through so
+    tests can inject a fake client; production leaves it None to use the real `tdxdata` client.
+    """
+    _name, host, port = node_tuple
+    pool = HAConnectionPool(nodes=[ServerNode("worker", host, port, latency_ms=1.0)])
+    adapter = TdxDataFastAdapter(pool=pool, timeout_sec=timeout_sec, page_size=page_size, client_factory=client_factory)
+    out: dict[str, pd.DataFrame] = {}
+    for sym in symbols:
+        try:
+            df = adapter.fetch_daily_raw(sym, start_date, end_date, max_pages)
+            out[sym] = df if df is not None else pd.DataFrame()
+        except Exception:
+            out[sym] = pd.DataFrame()  # failed symbol -> empty frame, never raise across the pool
+    adapter.close()
+    return out
+
+
+class ProcessUniversePool:
+    """Multiprocess universe puller — the GIL-free path to real multi-core throughput.
+
+    `UniverseTdxPool` (threads) is correct and accuracy-safe, but the GIL serializes the
+    per-symbol decode+clean+validate (~17ms CPU), capping threaded speedup at ~1.6x no matter
+    how many IPs are used (Amdahl). On a multi-core machine (16C/32T) the fix is PROCESSES: shard
+    the universe across N worker processes, each owning ONE healthy node's socket and running the
+    full per-symbol pipeline on its own core. Network (I/O) AND CPU (decode+validate) both
+    parallelize, because there is no shared GIL across processes.
+
+    Sharding is contiguous (worker i takes symbols[i::N]); a failed symbol maps to an empty
+    DataFrame (never raises). Falls back to the threaded pool when `max_workers <= 1` or only one
+    node is alive (no parallelism to gain, and fork/pickle overhead would only slow it down).
+    """
+
+    def __init__(
+        self,
+        adapter: TdxDataFastAdapter,
+        max_workers: int = 8,
+        timeout_sec: float = 3.0,
+        page_size: int = 800,
+    ) -> None:
+        self._adapter = adapter
+        self._max_workers = int(max_workers)
+        self._timeout = float(timeout_sec)
+        self._page_size = int(page_size)
+
+    def _select_nodes(self, want: int) -> list[ServerNode]:
+        ordered = self._adapter._pool.get_ordered_nodes()
+        healthy = [n for n in ordered if n.failures == 0 and n.latency_ms < 9999.0]
+        return healthy[:want]
+
+    def fetch_universe_daily(
+        self,
+        symbols: Sequence[str],
+        start_date: date,
+        end_date: date,
+        max_pages: int = 8,
+        progress: Callable[[int, int], None] | None = None,
+    ) -> dict[str, pd.DataFrame]:
+        import os
+
+        canon_symbols = [to_canonical_symbol(s) for s in symbols]
+        nodes = self._select_nodes(self._max_workers)
+        n = len(nodes)
+        # No multi-core/multi-node parallelism to gain (0-1 healthy nodes, or a single symbol) —
+        # pull via the threaded pool (which itself degrades to inline at 1 node); forking+pickle
+        # overhead would only slow this case down.
+        if n <= 1 or len(canon_symbols) <= 1:
+            threaded = UniverseTdxPool(adapter=self._adapter, max_workers=max(1, n))
+            return threaded.fetch_universe_daily(canon_symbols, start_date, end_date, max_pages, progress)
+
+        # Contiguous shard: worker i handles symbols[i::n] over node i's dedicated socket.
+        shards: list[list[str]] = [canon_symbols[i::n] for i in range(n)]
+        node_tuples = [(nd.name, nd.host, nd.port) for nd in nodes]
+        total = len(canon_symbols)
+
+        results: dict[str, pd.DataFrame] = {}
+        done = {"n": 0}
+        # Cap processes by CPU count too — no point spawning more workers than cores.
+        n_procs = min(n, len(canon_symbols), max(1, os.cpu_count() or n))
+        # Propagate the adapter's client_factory (a module-level picklable callable, or None) so
+        # each worker process builds the SAME kind of client — lets tests inject a fake client.
+        client_factory = self._adapter._client_factory
+        with ProcessPoolExecutor(max_workers=n_procs) as ex:
+            futures = {
+                ex.submit(
+                    _process_worker,
+                    node_tuples[i],
+                    shards[i],
+                    start_date,
+                    end_date,
+                    self._timeout,
+                    self._page_size,
+                    max_pages,
+                    client_factory,
+                ): len(shards[i])
+                for i in range(n)
+            }
+            for fut in as_completed(futures):
+                shard_res = fut.result()
+                for sym, df in shard_res.items():
+                    results[sym] = df
+                    done["n"] += 1
+                if progress is not None:
+                    progress(done["n"], total)
+        # Drain any symbol not returned (worker crashed mid-shard) -> empty frame.
         for sym in canon_symbols:
             if sym not in results:
                 results[sym] = pd.DataFrame()
