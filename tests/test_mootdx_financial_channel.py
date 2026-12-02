@@ -14,7 +14,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from qcore_data import UniQuantImporter, fetch_quarterly_financials
+from qcore_data import UniQuantImporter, fetch_quarterly_financials, incremental_update_financial_lake
 from qcore_data.mootdx_financial import (
     download_gpcw_zip,
     extract_gpcw_dat,
@@ -219,3 +219,72 @@ def test_fetched_frame_feeds_uniquant_table_a(tmp_path):
     assert len(table_a) == 1
     assert table_a["report_period"].iloc[0] == date(2026, 9, 30)
     assert table_a["ann_date"].iloc[0] == date(2026, 10, 24)  # YYMMDD parsed
+
+
+def test_download_stale_cache_refetches_on_hash_change(tmp_path):
+    """When server updates an in-season gpcw*.zip hash, stale local cache must refetch."""
+    zip_path = tmp_path / REAL
+    zip_path.write_bytes(b"stale-yesterday-payload")
+    new_payload = b"fresh-today-payload"
+    new_hash = hashlib.md5(new_payload).hexdigest()
+    fetched = []
+
+    def _fetch(d: Path, fn: str) -> None:
+        fetched.append(fn)
+        (d / fn).write_bytes(new_payload)
+
+    out = download_gpcw_zip({"filename": REAL, "filesize": len(new_payload), "hash": new_hash}, tmp_path, fetch=_fetch)
+    assert out == zip_path
+    assert fetched == [REAL]
+    assert zip_path.read_bytes() == new_payload
+
+
+def test_incremental_update_financial_lake_merges_and_noop(tmp_path):
+    """Merging new quarter preserves YTD prior quarters for single-quarter math and skips no-op reruns."""
+    lake_dir = tmp_path / "lake"
+    q1 = pd.DataFrame(
+        [
+            {
+                "code": "600519",
+                "report_date": 20260331,
+                "财报公告日期": 20260429,
+                "营业收入": 500.0,
+                "其中：营业收入": 500.0,
+                "归属于母公司所有者的净利润": 250.0,
+                "经营活动产生的现金流量净额": 180.0,
+                "净资产收益率": 8.0,
+            }
+        ]
+    )
+    m1 = incremental_update_financial_lake(q1, lake_dir)
+    assert m1["updated"] is True
+    assert m1["table_a_rows"] == 1
+    assert (lake_dir / "pit_fundamentals.parquet").exists()
+    assert (lake_dir / "pit_cnmm_qar.parquet").exists()
+
+    # Exact duplicate rerun must be NO_OP_UNCHANGED
+    m_noop = incremental_update_financial_lake(q1, lake_dir)
+    assert m_noop["status"] == "NO_OP_UNCHANGED"
+    assert m_noop["updated"] is False
+
+    # Incoming Q2 YTD merges against stored Q1 to produce Q2 single-quarter flow = 400 / 200
+    q2 = pd.DataFrame(
+        [
+            {
+                "code": "600519",
+                "report_date": 20260630,
+                "财报公告日期": 20260820,
+                "营业收入": 400.0,
+                "其中：营业收入": 900.0,
+                "归属于母公司所有者的净利润": 450.0,
+                "经营活动产生的现金流量净额": 380.0,
+                "净资产收益率": 15.0,
+            }
+        ]
+    )
+    m2 = incremental_update_financial_lake(q2, lake_dir)
+    assert m2["updated"] is True
+    assert m2["raw_rows"] == 2
+    tbl_a = pd.read_parquet(lake_dir / "pit_fundamentals.parquet").sort_values("report_period")
+    assert list(tbl_a["revenue_q"]) == [500.0, 400.0]
+    assert list(tbl_a["net_profit_q"]) == [250.0, 200.0]

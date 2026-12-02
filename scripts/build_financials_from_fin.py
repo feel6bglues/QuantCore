@@ -19,34 +19,15 @@ for pkg in ("qcore-contracts", "qcore-infra", "qcore-data"):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from qcore_data import UniQuantImporter, load_trade_calendar  # noqa: E402
+from qcore_data import UniQuantImporter, extract_core_financial_columns, load_trade_calendar  # noqa: E402
 from qcore_data.mootdx_financial import parse_gpcw_dat  # noqa: E402
-from qcore_data.uniquant_importer import TABLE_A_CHINESE_MAP, TABLE_B_CHINESE_MAP  # noqa: E402
 from qcore_infra import atomic_write_json  # noqa: E402
 
 MIN_REAL_DAT_BYTES = 1000
-_CORE_CHINESE_COLS: tuple[str, ...] = tuple(
-    dict.fromkeys(
-        ["code", "report_date", "其中：营业收入", *TABLE_A_CHINESE_MAP.keys(), *TABLE_B_CHINESE_MAP.keys()]
-    )
-)
 
 
 def _parse_single_dat(dat_path_str: str) -> pd.DataFrame:
-    dat_path = Path(dat_path_str)
-    df = parse_gpcw_dat(dat_path)
-    if df.index.name == "code" and "code" not in df.columns:
-        df = df.reset_index()
-    if "code" not in df.columns:
-        return pd.DataFrame()
-    df["code"] = df["code"].astype(str).str.strip().str.zfill(6)
-    df = df[df["code"].str.fullmatch(r"\d{6}")]
-    keep = [c for c in _CORE_CHINESE_COLS if c in df.columns]
-    out = df[keep].copy()
-    for col in keep:
-        if col != "code":
-            out[col] = pd.to_numeric(out[col], errors="coerce")
-    return out
+    return extract_core_financial_columns(parse_gpcw_dat(Path(dat_path_str)))
 
 
 def _atomic_write_parquet(df: pd.DataFrame, out_path: Path) -> None:

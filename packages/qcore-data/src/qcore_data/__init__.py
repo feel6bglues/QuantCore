@@ -3,7 +3,11 @@ from .adjuster import CorporateActionAdjuster
 from .cleaner import DataCleaner
 from .hot_lake import FreshnessSLAReport, FreshnessValidator, HotLakeManager
 from .lake_reader import MarketLakeReader
-from .mootdx_financial import fetch_quarterly_financials
+from .mootdx_financial import (
+    extract_core_financial_columns,
+    fetch_quarterly_financials,
+    incremental_update_financial_lake,
+)
 from .pit_metadata import PITInterval, PITIntervalStore
 from .storage import LakeStorageManager
 from .tdx_day_reader import (
@@ -62,7 +66,9 @@ __all__ = [
     "load_tdx_nodes_from_cfgs",
     "parse_batch_quotes_response",
     "UniQuantImporter",
+    "extract_core_financial_columns",
     "fetch_quarterly_financials",
+    "incremental_update_financial_lake",
     "parse_tdx_day_bytes",
     "parse_tdx_day_file",
     "infer_symbol_from_day_path",

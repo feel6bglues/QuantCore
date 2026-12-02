@@ -201,3 +201,72 @@ def test_pit_imputation_still_drops_impossible_dates():
         raw, symbol="000001.SZ", impute_missing_ann_date=True
     )
     assert len(out) == 0
+
+
+def test_sync_universe_skips_non_trading_day_cleanly(tmp_path):
+    mod = _load_universe_module()
+    cal_csv = tmp_path / "trade_calendar.csv"
+    cal_csv.write_text("trade_date\n2026-09-30\n2026-10-09\n", encoding="utf-8-sig")
+
+    with (
+        mock.patch.object(mod, "load_trade_calendar", return_value=AShareTradeCalendar(trade_dates=[date(2026, 9, 30), date(2026, 10, 9)])),
+        mock.patch.object(mod, "HAConnectionPool") as mock_pool,
+    ):
+        rc = mod.sync_universe(
+            lake_dir=tmp_path,
+            mode="daily",
+            start_date=date(2004, 1, 1),
+            end_date=date(2026, 10, 1),  # National Day holiday
+            skip_non_trading=True,
+        )
+    assert rc == 0
+    mock_pool.assert_not_called()
+    assert not (tmp_path / "pre_market_sla.json").exists()
+
+
+def test_compute_incremental_fetch_start_narrows_lookback(tmp_path):
+    mod = _load_universe_module()
+    floor_d = date(2004, 1, 1)
+    # Without hot lake -> default 15d lookback
+    assert mod._compute_incremental_fetch_start(tmp_path, date(2026, 12, 3), floor_d) == date(2026, 11, 18)
+
+    # With hot lake already at 2026-12-02 -> tightens to 2026-11-29 (3-day overlap)
+    pd.DataFrame({"date": [pd.Timestamp("2026-12-02")], "symbol": ["600519.SH"]}).to_parquet(
+        tmp_path / "hot_eod_300d.parquet", index=False
+    )
+    assert mod._compute_incremental_fetch_start(tmp_path, date(2026, 12, 3), floor_d) == date(2026, 11, 29)
+
+
+def test_sync_universe_financials_only_updates_pit_lake(tmp_path):
+    mod = _load_universe_module()
+    fake_fin = pd.DataFrame(
+        [
+            {
+                "code": "600519",
+                "report_date": 20260930,
+                "财报公告日期": 20261031,
+                "营业收入": 400.0,
+                "其中：营业收入": 1300.0,
+                "归属于母公司所有者的净利润": 640.0,
+                "净资产收益率": 24.0,
+            }
+        ]
+    )
+    with (
+        mock.patch.object(mod, "load_trade_calendar", return_value=AShareTradeCalendar()),
+        mock.patch.object(mod, "fetch_quarterly_financials", return_value=fake_fin) as mock_fetch,
+        mock.patch.object(mod, "HAConnectionPool") as mock_pool,
+    ):
+        rc = mod.sync_universe(
+            lake_dir=tmp_path,
+            mode="daily",
+            start_date=date(2004, 1, 1),
+            end_date=date(2026, 12, 2),
+            financials_only=True,
+            financials_latest=2,
+        )
+    assert rc == 0
+    mock_fetch.assert_called_once()
+    mock_pool.assert_not_called()
+    assert (tmp_path / "pit_fundamentals.parquet").exists()
+    assert (tmp_path / "pit_cnmm_qar.parquet").exists()

@@ -42,6 +42,7 @@ from qcore_data import (  # noqa: E402
     UniQuantImporter,
     UniverseTdxPool,
     fetch_quarterly_financials,
+    incremental_update_financial_lake,
     load_trade_calendar,
 )
 from qcore_infra import atomic_write_json  # noqa: E402
@@ -207,6 +208,46 @@ def _sync_tdx_gbbq(
     return len(norm_cat1)
 
 
+def _compute_incremental_fetch_start(lake_dir: Path, end_date: date, floor_start: date) -> date:
+    """Derive a tight incremental lookback window from the existing hot lake max date."""
+    fallback = max(floor_start, end_date - timedelta(days=15))
+    hot_p = lake_dir / "hot_eod_300d.parquet"
+    if not hot_p.exists():
+        return fallback
+    try:
+        dates = pd.read_parquet(hot_p, columns=["date"])["date"]
+        if dates.empty:
+            return fallback
+        max_ts = pd.to_datetime(dates, errors="coerce").max()
+        if pd.isna(max_ts):
+            return fallback
+        max_d = max_ts.date()
+        # Keep a 3-day safety overlap bounded between [end_date - 30d, end_date - 3d]
+        candidate = min(max_d - timedelta(days=3), end_date - timedelta(days=3))
+        lower_bound = max(floor_start, end_date - timedelta(days=30))
+        return max(lower_bound, candidate)
+    except Exception:
+        return fallback
+
+
+def _run_financials_incremental_sync(
+    lake_dir: Path,
+    latest: int,
+    cal: object,
+) -> dict[str, object]:
+    fin_dir = lake_dir / "financials"
+    with _without_proxy_env():
+        fin_df = fetch_quarterly_financials(fin_dir / "cache", fin_dir / "staging", latest=max(1, int(latest)))
+    manifest = incremental_update_financial_lake(fin_df, lake_dir, calendar=cal, source="online_mootdx")  # type: ignore[arg-type]
+    print(
+        f"[Financials] status={manifest.get('status', 'OK')} updated={manifest.get('updated')} "
+        f"raw={manifest.get('raw_rows', 0)} tableA={manifest.get('table_a_rows', 0)} "
+        f"tableB={manifest.get('table_b_rows', 0)}",
+        flush=True,
+    )
+    return manifest
+
+
 def sync_universe(
     lake_dir: Path,
     mode: str,
@@ -219,6 +260,9 @@ def sync_universe(
     pull_mode: str = "procs",
     sync_gbbq: bool = False,
     sync_financials: bool = False,
+    skip_non_trading: bool = False,
+    financials_latest: int = 2,
+    financials_only: bool = False,
 ) -> int:
     eff_workers = int(workers) if workers is not None else default_worker_count()
     lake_dir.mkdir(parents=True, exist_ok=True)
@@ -240,6 +284,26 @@ def sync_universe(
         print(f"[DRY-RUN] Wrote GREEN SLA to {sla_path}", flush=True)
         return 0
 
+    with _without_proxy_env():
+        cal = load_trade_calendar(
+            csv_path=lake_dir / "trade_calendar.csv",
+            prefer_network=True,
+            save_csv=lake_dir / "trade_calendar.csv",
+        )
+
+    if financials_only:
+        _run_financials_incremental_sync(lake_dir, financials_latest, cal)
+        return 0
+
+    if skip_non_trading and mode in ("daily", "quotes") and not cal.is_trading_day(end_date):
+        latest_td = cal.latest_trading_day(end_date)
+        print(
+            f"[Skip] {end_date.isoformat()} is not an A-share trading day "
+            f"(latest_trading_day={latest_td.isoformat()}); skipping incremental sync.",
+            flush=True,
+        )
+        return 0
+
     pool = HAConnectionPool(probe_timeout_sec=0.8, cfg_path=connect_cfg)
     probed = pool.probe_all(max_workers=max(16, eff_workers))
     healthy_nodes = [n for n in probed if n.failures == 0]
@@ -250,7 +314,7 @@ def sync_universe(
     hot_mgr = HotLakeManager(lake_dir, rolling_days=300)
 
     symbols = fetch_all_a_share_symbols(cache_path=lake_dir / "universe_symbols.json")
-    fetch_start = start_date if mode == "full" else (end_date - timedelta(days=15))
+    fetch_start = start_date if mode == "full" else _compute_incremental_fetch_start(lake_dir, end_date, start_date)
 
     def _progress(done: int, total: int) -> None:
         if done % 500 == 0 or done == total:
@@ -350,20 +414,13 @@ def sync_universe(
             for fut in as_completed(futs):
                 fut.result()
 
-    # Auxiliary lake metadata: core index bars, authoritative trade calendar, optional GBBQ & financials.
+    # Auxiliary lake metadata: core index bars, GBBQ, & incremental PIT financials.
     idx_updated = _sync_core_indices(tdx_adapter, lake_dir, fetch_start, end_date)
-    with _without_proxy_env():
-        load_trade_calendar(csv_path=lake_dir / "trade_calendar.csv", prefer_network=True, save_csv=lake_dir / "trade_calendar.csv")
     if sync_gbbq:
         gbbq_rows = _sync_tdx_gbbq(tdx_adapter, symbols, lake_dir, eff_workers)
         print(f"[GBBQ] Synced {gbbq_rows} cat-1 ex-rights events", flush=True)
     if sync_financials:
-        fin_dir = lake_dir / "financials"
-        fin_df = fetch_quarterly_financials(fin_dir / "cache", fin_dir / "staging", latest=1)
-        fin_tmp = fin_dir / ".latest_financials.tmp.parquet"
-        fin_df.to_parquet(fin_tmp, index=False)
-        fin_tmp.replace(fin_dir / "latest_financials.parquet")
-        print(f"[Financials] Synced {len(fin_df)} rows to {fin_dir / 'latest_financials.parquet'}", flush=True)
+        _run_financials_incremental_sync(lake_dir, financials_latest, cal)
 
     updated_ratio = len(succeeded_syms) / max(len(symbols), 1)
     sla_status = "GREEN" if updated_ratio >= sla_min_ratio else "RED"
@@ -410,7 +467,10 @@ def main() -> int:
         ),
     )
     parser.add_argument("--sync-gbbq", action="store_true", help="Also refresh GBBQ corporate-action baseline via TDX xdxr.")
-    parser.add_argument("--sync-financials", action="store_true", help="Also download latest quarterly financials via mootdx.")
+    parser.add_argument("--sync-financials", action="store_true", help="Also download & merge latest quarterly financials into PIT lake.")
+    parser.add_argument("--financials-latest", type=int, default=2, help="Number of latest gpcw archives to inspect (default: 2).")
+    parser.add_argument("--financials-only", action="store_true", help="Only run incremental online financial update and exit.")
+    parser.add_argument("--skip-non-trading", action="store_true", help="Skip daily/quotes sync cleanly when end-date is a non-trading day.")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     return sync_universe(
@@ -424,6 +484,9 @@ def main() -> int:
         pull_mode=args.pull_mode,
         sync_gbbq=args.sync_gbbq,
         sync_financials=args.sync_financials,
+        skip_non_trading=args.skip_non_trading,
+        financials_latest=args.financials_latest,
+        financials_only=args.financials_only,
     )
 
 
