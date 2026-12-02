@@ -81,6 +81,43 @@ class TestV291TdxDataAdaptersAndCoverage(unittest.TestCase):
         self.assertIn("000001.SZ", res.data)
         self.assertEqual(res.failed_symbols, ())
 
+    def test_fetch_daily_bars_single_symbol_failover_and_empty(self):
+        """`fetch_daily_bars` mirrors fetch_batch's primary→fallback→tertiary failover for ONE symbol.
+
+        Locks the sync-script contract: returns the first non-empty frame, degrades to an
+        empty DataFrame (never raises) when all adapters fail, and canonicalizes the symbol.
+        """
+        good_df = pd.DataFrame([
+            {"date": pd.Timestamp("2026-11-27"), "open": 10.0, "high": 10.5, "low": 9.8, "close": 10.2, "volume": 100000.0, "amount": 1020000.0, "symbol": "000001.SZ"}
+        ])
+        # (a) primary fails, fallback serves -> returns fallback frame, primary not retried
+        bad_primary = MagicMock()
+        bad_primary.fetch_daily_raw.side_effect = ConnectionError("tdxdata down")
+        ok_fallback = MagicMock()
+        ok_fallback.fetch_daily_raw.return_value = good_df
+        never = MagicMock()
+        dual = DualSourceMarketAdapter(primary=bad_primary, fallback=ok_fallback, tertiary=never)
+        out = dual.fetch_daily_bars("000001.SZ", date(2026, 11, 1), date(2026, 12, 1))
+        self.assertFalse(out.empty)
+        self.assertTrue(out["symbol"].eq("000001.SZ").all())
+        never.fetch_daily_raw.assert_not_called()  # short-circuits on first success
+
+        # (b) all adapters fail -> empty DataFrame, no exception (sync loop counts it failed)
+        all_bad = DualSourceMarketAdapter(
+            primary=bad_primary,
+            fallback=MagicMock(fetch_daily_raw=MagicMock(side_effect=ConnectionError("x"))),
+            tertiary=MagicMock(fetch_daily_raw=MagicMock(return_value=pd.DataFrame())),
+        )
+        empty = all_bad.fetch_daily_bars("600519.SH", date(2026, 11, 1), date(2026, 12, 1))
+        self.assertTrue(empty.empty)
+
+        # (c) bare 6-digit code is canonicalized before hitting adapters
+        canon_adapter = MagicMock()
+        canon_adapter.fetch_daily_raw.return_value = good_df
+        DualSourceMarketAdapter(primary=canon_adapter).fetch_daily_bars("000001", date(2026, 11, 1), date(2026, 12, 1))
+        called_sym = canon_adapter.fetch_daily_raw.call_args[0][0]
+        self.assertEqual(called_sym, "000001.SZ")
+
     def test_visual_renderer_and_harness_bridge_coverage(self):
         with tempfile.TemporaryDirectory() as tmp:
             out_png = Path(tmp) / "chart.png"

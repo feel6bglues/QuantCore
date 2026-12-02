@@ -13,7 +13,7 @@ from collections.abc import Sequence
 
 import pandas as pd
 
-from qcore_contracts import BatchFetchResult, to_canonical_symbol
+from qcore_contracts import BatchFetchResult, market_code_int, to_canonical_symbol
 
 from .cleaner import DataCleaner
 from .validator import DataValidator
@@ -68,7 +68,7 @@ class TdxTcpAdapter:
 
         canon = to_canonical_symbol(symbol)
         code6, _, exch = canon.partition(".")
-        mkt = 1 if exch == "SH" else 0
+        mkt = market_code_int(canon)  # SZ=0, SH=1, BJ=2
         api = TdxHq_API(heartbeat=False, auto_retry=False)
         connected = False
         for _name, ip, port in hq_hosts[: self.max_hosts]:
@@ -135,3 +135,22 @@ class DualSourceMarketAdapter:
             else:
                 failed.append(canon)
         return BatchFetchResult(data=data, failed_symbols=tuple(failed), partial_batches=1 if failed else 0)
+
+    def fetch_daily_bars(self, symbol: str, start_date: date, end_date: date) -> pd.DataFrame:
+        """Single-symbol fetch with the same primary→fallback→tertiary failover as `fetch_batch`.
+
+        Returns the first adapter's non-empty raw daily frame, else an empty DataFrame.
+        Never raises on adapter failure — a failed symbol simply yields an empty frame so
+        batch callers (e.g. the 5,200-stock sync) can keep going and count it as failed.
+        """
+        canon = to_canonical_symbol(symbol)
+        for adapter in (self._primary, self._fallback, self._tertiary):
+            if adapter is None:
+                continue
+            try:
+                df = adapter.fetch_daily_raw(canon, start_date, end_date)  # type: ignore[attr-defined]
+                if df is not None and not df.empty:
+                    return df
+            except Exception:
+                continue
+        return pd.DataFrame()

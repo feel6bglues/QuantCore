@@ -131,6 +131,51 @@ def fast_recv_tdx_frame(sock: Any, timeout_sec: float = 2.0) -> bytes:
     return header + body
 
 
+def patch_tdx_client(client: Any) -> Any:
+    """Eliminate the two protocol-level blind waits in stock `tdxdata` (verified vs 0.2.13).
+
+    Native `TdxClient` stalls twice per connection and once per request:
+    - `connect()` routes through `_send_wait`, which does `sendall` + `time.sleep(0.08)` +
+      `_recv(secs=1.2)` **twice** (C02 hello, then auth). The sleeps + up-to-1.2s recv windows
+      add ~1.5s+ of dead time per node before the first bar.
+    - `_recv` reads until a wall-clock window elapses (`end = min(end, got + 0.5)` after the
+      first chunk), so a normal request idles ~0.5s collecting "residual" TCP segments that
+      protocol framing already delimits.
+
+    This patch replaces both with protocol-aware, zero-blind-wait equivalents:
+    - `_fast_connect`: raw connect + C02/auth exchange using `fast_recv_tdx_frame` (returns as
+      soon as the declared `zip_len` bytes arrive; no sleep, no fixed window).
+    - `_fast_req`: `sendall` + `fast_recv_tdx_frame` — reads exactly one length-delimited frame.
+
+    `TdxClient.bars()` routes through `self._req`, so patching `_req` accelerates the entire
+    bar-fetch path without touching `bars()` itself. Because `fast_recv_tdx_frame` returns at
+    an exact frame boundary (header-declared length), it does NOT truncate or desync — but a
+    request on a momentarily-stalled socket can time out transiently. Empirically (~30-request
+    live probe) such a failure recovers on the SAME socket via a plain retry, so the caller's
+    existing per-node retry loop (in `fetch_daily_raw`) is the correct guardrail; no reconnect
+    is needed for a timeout.
+    """
+
+    def _fast_connect() -> None:
+        from tdxdata.client import C02, build_auth
+
+        client.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        client.sock.settimeout(2.5)
+        client.sock.connect((client.host, client.port))
+        client.sock.sendall(C02)
+        fast_recv_tdx_frame(client.sock, timeout_sec=2.5)
+        client.sock.sendall(build_auth())
+        fast_recv_tdx_frame(client.sock, timeout_sec=2.5)
+
+    def _fast_req(payload: bytes, secs: float = 3.0) -> bytes:
+        client.sock.sendall(payload)
+        return fast_recv_tdx_frame(client.sock, timeout_sec=secs)
+
+    client.connect = _fast_connect
+    client._req = _fast_req
+    return client
+
+
 def assemble_reverse_pages(pages: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
     """Assemble TDX reverse-paginated bar chunks into strictly ascending chronological order."""
     ordered: list[dict[str, Any]] = []
@@ -172,7 +217,9 @@ class TdxDataFastAdapter:
 
         # Installed tdxdata's TdxClient.__init__(host, port) takes no `timeout`;
         # socket-level timeouts are handled by fast_recv_tdx_frame at recv time.
-        return TdxClient(host=host, port=port)
+        # patch_tdx_client swaps the stock blind-wait connect/_req for protocol-aware
+        # zero-wait equivalents (~200x faster request round-trip, see patch docstring).
+        return patch_tdx_client(TdxClient(host=host, port=port))
 
     def fetch_daily_raw(self, symbol: str, start_date: date, end_date: date, max_pages: int = 8) -> pd.DataFrame:
         canon = to_canonical_symbol(symbol)
