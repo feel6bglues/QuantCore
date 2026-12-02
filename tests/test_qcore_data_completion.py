@@ -25,7 +25,6 @@ from qcore_data import (
     ProcessUniversePool,
     ServerNode,
     TdxDataFastAdapter,
-    TdxTcpAdapter,
     UniQuantImporter,
     UniverseTdxPool,
     build_pit_chip_margin_frame,
@@ -171,7 +170,7 @@ class TestQcoreDataCompletion(unittest.TestCase):
             with self.assertRaises(DataStorageError):
                 sm.read_daily("600519.SH")
 
-        # AkShareLiveAdapter & TdxTcpAdapter mocked
+        # AkShareLiveAdapter mocked + DualSourceMarketAdapter default failover
         fake_ak = types.ModuleType("akshare")
         fake_ak.stock_zh_a_hist_tx = MagicMock(
             return_value=pd.DataFrame([{"date": "2026-11-27", "open": 10.0, "high": 10.5, "low": 9.9, "close": 10.2, "volume": 1000.0, "amount": 10200.0}])
@@ -182,22 +181,10 @@ class TestQcoreDataCompletion(unittest.TestCase):
             fake_ak.stock_zh_a_hist_tx.return_value = pd.DataFrame()
             self.assertTrue(AkShareLiveAdapter().fetch_daily_raw("600519.SH", date(2026, 11, 1), date(2026, 12, 1)).empty)
 
-        fake_pytdx_hq = types.ModuleType("pytdx.hq")
-        fake_api = MagicMock()
-        fake_api.connect.return_value = True
-        fake_api.get_security_bars.return_value = [{"datetime": "2026-11-27 15:00", "open": 10.0, "high": 10.5, "low": 9.9, "close": 10.2, "vol": 10, "amount": 10200.0}]
-        fake_pytdx_hq.TdxHq_API = MagicMock(return_value=fake_api)
-        fake_pytdx_cfg = types.ModuleType("pytdx.config.hosts")
-        fake_pytdx_cfg.hq_hosts = [("H", "127.0.0.1", 7709)]
-        with patch.dict(sys.modules, {"pytdx": types.ModuleType("pytdx"), "pytdx.hq": fake_pytdx_hq, "pytdx.config": types.ModuleType("pytdx.config"), "pytdx.config.hosts": fake_pytdx_cfg}):
-            df_tdx = TdxTcpAdapter(max_hosts=1).fetch_daily_raw("600519.SH", date(2026, 11, 1), date(2026, 12, 1))
-            self.assertAlmostEqual(float(df_tdx["volume"].iloc[0]), 1000.0)
-            fake_api.connect.return_value = False
-            with self.assertRaises(ConnectionError):
-                TdxTcpAdapter(max_hosts=1).fetch_daily_raw("600519.SH", date(2026, 11, 1), date(2026, 12, 1))
-
         dual = DualSourceMarketAdapter.build_default_failover()
-        self.assertIsNotNone(dual)
+        self.assertIsInstance(dual._primary, TdxDataFastAdapter)
+        self.assertIsInstance(dual._fallback, AkShareLiveAdapter)
+        self.assertIsNone(dual._tertiary)
 
     def test_tdxdata_probe_xdxr_index_minute_and_trade_calendar(self) -> None:
         # fast_recv EOF & parse_index_bar_tail short guard

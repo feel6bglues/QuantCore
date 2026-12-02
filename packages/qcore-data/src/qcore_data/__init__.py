@@ -1,4 +1,4 @@
-from .adapters import AkShareLiveAdapter, DualSourceMarketAdapter, TdxTcpAdapter
+from .adapters import AkShareLiveAdapter, DualSourceMarketAdapter
 from .adjuster import CorporateActionAdjuster
 from .cleaner import DataCleaner
 from .hot_lake import FreshnessSLAReport, FreshnessValidator, HotLakeManager
@@ -47,7 +47,6 @@ __all__ = [
     "AShareTradeCalendar",
     "load_trade_calendar",
     "AkShareLiveAdapter",
-    "TdxTcpAdapter",
     "DualSourceMarketAdapter",
     "HotLakeManager",
     "MarketLakeReader",

@@ -13,7 +13,7 @@ from collections.abc import Sequence
 
 import pandas as pd
 
-from qcore_contracts import BatchFetchResult, market_code_int, to_canonical_symbol
+from qcore_contracts import BatchFetchResult, to_canonical_symbol
 
 from .cleaner import DataCleaner
 from .validator import DataValidator
@@ -53,54 +53,6 @@ class AkShareLiveAdapter:
         return cleaned
 
 
-class TdxTcpAdapter:
-    """Tongdaxin TCP 7709 adapter with multi-host failover (for local/unrestricted network)."""
-
-    def __init__(self, timeout_sec: float = 2.0, max_hosts: int = 8) -> None:
-        self.timeout_sec = float(timeout_sec)
-        self.max_hosts = int(max_hosts)
-        self._cleaner = DataCleaner()
-        self._validator = DataValidator()
-
-    def fetch_daily_raw(self, symbol: str, start_date: date, end_date: date) -> pd.DataFrame:
-        from pytdx.config.hosts import hq_hosts
-        from pytdx.hq import TdxHq_API
-
-        canon = to_canonical_symbol(symbol)
-        code6, _, exch = canon.partition(".")
-        mkt = market_code_int(canon)  # SZ=0, SH=1, BJ=2
-        api = TdxHq_API(heartbeat=False, auto_retry=False)
-        connected = False
-        for _name, ip, port in hq_hosts[: self.max_hosts]:
-            try:
-                if api.connect(ip, port, time_out=self.timeout_sec):
-                    connected = True
-                    break
-            except Exception:
-                continue
-        if not connected:
-            raise ConnectionError("Unable to reach any TDX TCP 7709 host")
-
-        try:
-            bars = api.get_security_bars(9, mkt, code6, 0, 800)
-        finally:
-            api.disconnect()
-
-        if not bars:
-            return pd.DataFrame()
-        df = pd.DataFrame(bars)
-        df["date"] = pd.to_datetime(df["datetime"].str.slice(0, 10))
-        df["volume"] = pd.to_numeric(df["vol"], errors="coerce") * 100.0  # hands -> shares
-        df["amount"] = pd.to_numeric(df["amount"], errors="coerce")
-        df["symbol"] = canon
-        df = df[["date", "open", "high", "low", "close", "volume", "amount", "symbol"]]
-        df = df[(df["date"] >= pd.Timestamp(start_date)) & (df["date"] <= pd.Timestamp(end_date))]
-        cleaned = self._cleaner.clean(df)
-        if not self._validator.validate(cleaned, require_adjusted=False):
-            raise ValueError(f"TdxTcpAdapter validation failed for {canon}")
-        return cleaned
-
-
 class DualSourceMarketAdapter:
     """Primary + Fallback batch fetcher returning explicit `BatchFetchResult`."""
 
@@ -112,7 +64,8 @@ class DualSourceMarketAdapter:
     @classmethod
     def build_default_failover(cls) -> DualSourceMarketAdapter:
         from .tdxdata_adapter import TdxDataFastAdapter
-        return cls(primary=TdxDataFastAdapter(), fallback=TdxTcpAdapter(), tertiary=AkShareLiveAdapter())
+
+        return cls(primary=TdxDataFastAdapter(), fallback=AkShareLiveAdapter())
 
     def fetch_batch(self, symbols: Sequence[str], start_date: date, end_date: date) -> BatchFetchResult:
         data: dict[str, pd.DataFrame] = {}
