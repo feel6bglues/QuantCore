@@ -275,6 +275,12 @@ class TdxDataFastAdapter:
         self._client_factory = client_factory
         self._cleaner = DataCleaner()
         self._validator = DataValidator()
+        # Per-thread, per-node persistent-socket cache. Mirrors the reference UniQuant
+        # `threading.local` pattern: each worker thread keeps ONE live connection per node
+        # and reuses it across symbols, instead of paying the handshake on every fetch.
+        # `threading.local` gives each thread its own dict, so concurrent workers never
+        # share a socket (TDX connections are not thread-safe).
+        self._local = threading.local()
 
     def _create_client(self, host: str, port: int) -> Any:
         if self._client_factory is not None:
@@ -286,6 +292,61 @@ class TdxDataFastAdapter:
         # patch_tdx_client swaps the stock blind-wait connect/_req for protocol-aware
         # zero-wait equivalents (~200x faster request round-trip, see patch docstring).
         return patch_tdx_client(TdxClient(host=host, port=port))
+
+    def _get_cached_client(self, host: str, port: int) -> Any:
+        """Return a live per-thread client for `(host, port)`, creating/reconnecting on demand.
+
+        The socket is cached in `threading.local` keyed by node, so a worker thread reuses one
+        persistent connection across many symbols (amortizing the handshake to ~zero). A cached
+        socket is health-checked via `SO_ERROR`; a dead one is closed, evicted, and reconnected.
+        """
+        cache = getattr(self._local, "clients", None)
+        if cache is None:
+            cache = {}
+            self._local.clients = cache
+        key = (host, port)
+        client = cache.get(key)
+        if client is not None:
+            sock = getattr(client, "sock", None)
+            if sock is not None:
+                try:
+                    if sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) == 0:
+                        return client
+                except OSError:
+                    pass
+            # Dead/closed socket -> drop it and reconnect below.
+            self._close_quietly(client)
+            cache.pop(key, None)
+        client = self._create_client(host, port)
+        if hasattr(client, "connect"):
+            client.connect()
+        cache[key] = client
+        return client
+
+    def _evict_cached_client(self, host: str, port: int) -> None:
+        """Close and remove the cached client for a node after an unrecoverable request error."""
+        cache = getattr(self._local, "clients", None)
+        if not cache:
+            return
+        client = cache.pop((host, port), None)
+        if client is not None:
+            self._close_quietly(client)
+
+    @staticmethod
+    def _close_quietly(client: Any) -> None:
+        if client is not None and hasattr(client, "close"):
+            try:
+                client.close()
+            except Exception as close_err:
+                logger.debug("Ignoring TDX client close error: %s", close_err)
+
+    def close(self) -> None:
+        """Close all cached clients for the CURRENT thread (graceful worker shutdown)."""
+        cache = getattr(self._local, "clients", None)
+        if cache:
+            for client in list(cache.values()):
+                self._close_quietly(client)
+            cache.clear()
 
     def _fetch_index_page(self, client: Any, cat: int, code6: str, market: int, start_off: int) -> list[dict[str, Any]]:
         """Fetch one page of INDEX bars via the index-safe decoder.
@@ -324,11 +385,10 @@ class TdxDataFastAdapter:
 
         last_err: Exception | None = None
         for node in self._pool.get_ordered_nodes():
-            client = None
             try:
-                client = self._create_client(node.host, node.port)
-                if hasattr(client, "connect"):
-                    client.connect()
+                # Reuse this thread's persistent socket for the node (handshake amortized to
+                # ~zero across symbols). On failure we evict it so the next node/symbol reconnects.
+                client = self._get_cached_client(node.host, node.port)
                 pages: list[list[dict[str, Any]]] = []
                 for page_idx in range(max_pages):
                     start_off = page_idx * self._page_size
@@ -369,10 +429,6 @@ class TdxDataFastAdapter:
             except Exception as exc:
                 last_err = exc
                 self._pool.mark_failure(node.host, node.port)
-            finally:
-                if client is not None and hasattr(client, "close"):
-                    try:
-                        client.close()
-                    except Exception as close_err:
-                        logger.debug('Ignoring TDX client close error: %s', close_err)
+                # Drop the possibly-poisoned cached socket so the next attempt reconnects fresh.
+                self._evict_cached_client(node.host, node.port)
         raise ConnectionError(f"TdxDataFastAdapter failed on all pool nodes for {canon}: {last_err}")

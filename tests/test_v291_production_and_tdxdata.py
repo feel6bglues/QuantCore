@@ -66,6 +66,49 @@ class TestV291TdxDataAdaptersAndCoverage(unittest.TestCase):
         self.assertEqual(len(df), 2)
         self.assertAlmostEqual(float(df["volume"].iloc[0]), 100000.0)  # 1000 hands * 100 shares
 
+    def test_thread_local_client_reuse_and_eviction(self):
+        """Per-thread socket cache must reuse ONE client across symbols and evict on failure.
+
+        Locks alignment item #2: a worker thread amortizes the handshake by reusing a persistent
+        per-node connection (verified live: 5 symbols -> 1 _create_client call). Here we assert
+        the same with a fake factory that counts instantiations, plus eviction on a dead socket.
+        """
+        created = {"n": 0}
+
+        class _CountingClient:
+            def __init__(self, host, port, timeout):
+                created["n"] += 1
+                self.host = host
+                self.sock = MagicMock()  # present -> health-checked via SO_ERROR
+                self.sock.getsockopt.return_value = 0  # healthy
+
+            def connect(self):
+                return True
+
+            def bars(self, category, code, start=0, count=100, market=None):
+                if start > 0:
+                    return []
+                return [{"datetime": "2026-11-27 15:00", "open": 10.0, "high": 10.5, "low": 9.9, "close": 10.2, "vol": 1000, "amount": 1020000.0}]
+
+            def close(self):
+                pass
+
+        pool = HAConnectionPool(nodes=[ServerNode("mock", "127.0.0.1", 7709, latency_ms=10.0)])
+        adapter = TdxDataFastAdapter(pool=pool, client_factory=_CountingClient)
+
+        # 3 sequential fetches on the SAME thread -> ONE client instantiation (reused socket)
+        for sym in ("600519.SH", "000001.SZ", "300750.SZ"):
+            adapter.fetch_daily_raw(sym, date(2026, 11, 1), date(2026, 12, 1))
+        self.assertEqual(created["n"], 1, "expected a single reused client across symbols")
+
+        # Simulate the cached socket dying -> next fetch must reconnect (evict + recreate)
+        cached = adapter._local.clients[(  "127.0.0.1", 7709)]
+        cached.sock.getsockopt.return_value = 1  # SO_ERROR != 0 -> unhealthy
+        adapter.fetch_daily_raw("601318.SH", date(2026, 11, 1), date(2026, 12, 1))
+        self.assertEqual(created["n"], 2, "expected a fresh client after the cached socket died")
+
+        adapter.close()
+
     def test_parse_index_bars_response_consumes_4byte_tail(self):
         """Index decoder must consume each bar's 4-byte up/down_count tail -> pointer stays aligned.
 

@@ -160,6 +160,73 @@ class UniQuantImporter:
         return df[keep].sort_values(["symbol", "date"]).reset_index(drop=True)
 
     @staticmethod
+    def merge_gbbq_lossless(
+        existing: pd.DataFrame | None,
+        incoming: pd.DataFrame | None,
+        *,
+        min_rows: int = 1,
+    ) -> pd.DataFrame:
+        """Losslessly merge two raw GBBQ frames, preserving ALL `category` values.
+
+        `normalize_gbbq(require_category_1=True)` is the CONSUMER path for
+        `CorporateActionAdjuster` (which only needs ex-rights/dividend events). This is the
+        STORAGE path: it upserts raw rows on the composite key `(code, market, date, category)`
+        so share-capital records (`category == 5`, ~113k rows = 67% of a real GBBQ) and every
+        other category survive a metadata sync. Filtering to `category == 1` here would
+        permanently destroy them (reference spec §3.6).
+
+        Semantics:
+        - Incoming rows UPDATE existing rows sharing the same composite key (fresh restatement wins).
+        - Incoming rows with a NEW key are appended.
+        - Existing rows absent from `incoming` are kept untouched.
+        - Guard: raises if the merged row count would fall below `min_rows`, blocking a
+          truncated/degenerate `incoming` from silently clobbering a full store.
+
+        Returns the merged frame on the raw 8-column GBBQ contract
+        `(code, market, date, category, cash_div, split_ratio, rights_ratio, rights_price)`.
+        """
+        cols = ["code", "market", "date", "category", "cash_div", "split_ratio", "rights_ratio", "rights_price"]
+        key = ["code", "market", "date", "category"]
+
+        def _norm(frame: pd.DataFrame | None) -> pd.DataFrame:
+            if frame is None or frame.empty:
+                return pd.DataFrame(columns=cols)
+            out = frame.copy()
+            for c in cols:
+                if c not in out.columns:
+                    out[c] = 0 if c == "category" else (0.0 if c not in ("code", "market", "date") else out.get(c))
+            out["code"] = out["code"].astype(str).str.strip().str.zfill(6)
+            out["market"] = pd.to_numeric(out["market"], errors="coerce").astype("Int64")
+            out["date"] = pd.to_numeric(out["date"], errors="coerce").astype("Int64")
+            out["category"] = pd.to_numeric(out["category"], errors="coerce").astype("Int64")
+            for c in ("cash_div", "split_ratio", "rights_ratio", "rights_price"):
+                out[c] = pd.to_numeric(out[c], errors="coerce").fillna(0.0)
+            return out[cols].drop_duplicates(subset=key, keep="last")
+
+        ex = _norm(existing)
+        inc = _norm(incoming)
+
+        n_existing = len(ex)
+        if n_existing and len(inc) < min_rows:
+            raise DataContractError(
+                f"GBBQ lossless merge aborted: incoming has {len(inc)} rows < min_rows={min_rows} "
+                f"(existing store holds {n_existing}); refusing to risk a truncated overwrite."
+            )
+
+        # Union of keys; existing rows not present in incoming are kept as-is.
+        merged = pd.concat([ex, inc], ignore_index=True)
+        merged = merged.drop_duplicates(subset=key, keep="last")  # incoming wins on key clash
+        merged = merged.sort_values(key).reset_index(drop=True)
+
+        # Data-loss guard: never return fewer rows than the existing store had.
+        if n_existing and len(merged) < n_existing:
+            raise DataContractError(
+                f"GBBQ lossless merge aborted: merged {len(merged)} rows < existing {n_existing}; "
+                f"this would destroy share-capital history."
+            )
+        return merged
+
+    @staticmethod
     def ytd_to_single_quarter(
         df: pd.DataFrame,
         flow_cols: Sequence[str] = ("revenue_q", "net_profit_q", "ocf_q"),

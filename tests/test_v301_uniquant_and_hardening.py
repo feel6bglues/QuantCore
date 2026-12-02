@@ -41,6 +41,45 @@ class TestV301UniQuantAndHardening(unittest.TestCase):
         # qfq invariant: adj_close * adj_volume == close * volume
         np.testing.assert_allclose(adj["close"] * adj["adj_volume"], px_df["close"] * px_df["volume"], rtol=1e-6)
 
+    def test_merge_gbbq_lossless_preserves_all_categories(self) -> None:
+        """Storage-path merge must keep share-capital (cat-5) rows the adjuster path drops."""
+        existing = pd.DataFrame(
+            [
+                {"code": "000001", "market": 0, "date": 19910502, "category": 1, "cash_div": 2650.0, "split_ratio": 3949.07, "rights_ratio": 8975.16, "rights_price": 4850.02},
+                {"code": "000001", "market": 0, "date": 19910403, "category": 5, "cash_div": 0.0, "split_ratio": 2650.0, "rights_ratio": 4850.02, "rights_price": 0.0},
+            ]
+        )
+        incoming = pd.DataFrame(
+            [
+                # restates the cat-1 event (fresh value must win on the composite key)
+                {"code": "000001", "market": 0, "date": 19910502, "category": 1, "cash_div": 3000.0, "split_ratio": 3949.07, "rights_ratio": 8975.16, "rights_price": 4850.02},
+                # brand-new cat-5 share-capital row (must be appended, not dropped)
+                {"code": "000001", "market": 0, "date": 20260101, "category": 5, "cash_div": 0.0, "split_ratio": 9999.0, "rights_ratio": 12345.0, "rights_price": 0.0},
+            ]
+        )
+        merged = UniQuantImporter.merge_gbbq_lossless(existing, incoming)
+        self.assertEqual(len(merged), 3)  # kept cat-5 + updated cat-1 + appended cat-5
+        self.assertEqual(int((merged["category"] == 5).sum()), 2)  # BOTH share-capital rows survive
+        # restated cat-1 wins
+        restated = merged[(merged["date"] == 19910502) & (merged["category"] == 1)]
+        self.assertAlmostEqual(float(restated["cash_div"].iloc[0]), 3000.0)
+
+    def test_merge_gbbq_lossless_guards_block_data_loss(self) -> None:
+        """min_rows guard must reject truncated incoming; union semantics keep existing cat-5 rows."""
+        existing = pd.DataFrame(
+            [
+                {"code": "000001", "market": 0, "date": 19910502, "category": 1, "cash_div": 1.0, "split_ratio": 0.0, "rights_ratio": 0.0, "rights_price": 0.0},
+                {"code": "000001", "market": 0, "date": 19910403, "category": 5, "cash_div": 0.0, "split_ratio": 1.0, "rights_ratio": 0.0, "rights_price": 0.0},
+            ]
+        )
+        truncated = existing.head(1)  # cat-1 only; the cat-5 row is absent from incoming
+        # min_rows guard: a truncated incoming (1 row < min_rows=2) is rejected outright.
+        with self.assertRaises(Exception):
+            UniQuantImporter.merge_gbbq_lossless(existing, truncated, min_rows=2)
+        # Even WITHOUT min_rows, union semantics keep the existing cat-5 row (never dropped).
+        merged = UniQuantImporter.merge_gbbq_lossless(existing, truncated)
+        self.assertEqual(int((merged["category"] == 5).sum()), 1, "existing cat-5 must survive a partial incoming")
+
     def test_table_a_ytd_to_single_quarter_prevents_ttm_double_counting(self) -> None:
         # 4 quarters of cumulative YTD flows: each single quarter earns exactly 100M revenue & 20M net profit.
         # Cumulative YTD values are: Q1=100, Q2=200, Q3=300, Q4=400.
