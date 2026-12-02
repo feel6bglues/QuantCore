@@ -1,6 +1,7 @@
 # UniQuant 数据湖与财务数据迁移分析报告
 
-> 版本：v1.0 ｜ 日期：2026-12-02 ｜ 适用范围：QuantCore 2.9.1 ← UniQuant 数据湖
+> 版本：v1.1 ｜ 日期：2026-12-02 ｜ 适用范围：QuantCore 2.9.1 ← UniQuant 数据湖
+> v1.1 修订：① GBBQ `market` 映射更正为 0=深/1=沪/2=北交（初版沪深标反且漏北交）；② 北交所复权覆盖已确认（关闭开放问题 #5）；③ 金融机构豁免条件补全为"毛利率与应收同时为零"；④ 宽表 A/B 区分硬必填与可选字段；⑤ 实测数字校正（占位列 182、数据集最新 2026-11-20、示例股改用活跃股）。
 > 目标：将 `/home/james/Documents/Project/UniQuant/data/lake`（日线/指数/财务/分红）与 `data/fq/gbbq.parquet`（复权基线）接入 QuantCore 的 `qcore-data` / `qcore-factors`，使 `LakeStorageManager`、`CorporateActionAdjuster`、`PITFinancialBridge`、`build_pit_cnmm_qar_panel` 可直接消费。
 > 状态：**分析完成（本文档）**，尚未实现。
 
@@ -27,13 +28,15 @@ UniQuant 数据湖共 **3.3 GB**，包含 5,522 只 A 股日线、556 只指数�
 
 | 数据集 | 路径 | 规模 | Schema（关键列） | 单位/口径 | 新鲜度 |
 |---|---|---|---|---|---|
-| A 股日线 | `data/lake/quotes/daily/*.parquet` | 5,522 只 | `date(timestamp), open, high, low, close, amount, volume, reserved, code` | **raw 未复权**；`volume=股`，`amount=CNY` | 至 **2026-11-17**（历史回溯至 1993） |
-| 指数 | `data/lake/quotes/index/*.parquet` | 556 只（含 `000300.SH` 沪深300） | 同上 | 同 | 至 2026-11-17 |
-| 财务 | `data/lake/financial/*.parquet` | 5,211 只 | **577 列中文名**（含约 200 个 `colNNN` 占位列） | 混合（元/股/%/万元） | 至 2026 一季报 |
+| A 股日线 | `data/lake/quotes/daily/*.parquet` | 5,522 只 | `date(timestamp), open, high, low, close, amount, volume, reserved, code` | **raw 未复权**；`volume=股`，`amount=CNY` | 活跃股至 **2026-11-20**（已退市个股止于各自末日，历史回溯至 1993） |
+| 指数 | `data/lake/quotes/index/*.parquet` | 556 只（含 `000300.SH` 沪深300） | 同上 | 同 | 至 2026-11-20 |
+| 财务 | `data/lake/financial/*.parquet` | 5,211 只 | **577 列中文名**（含 **182** 个 `colNNN` 占位列） | 混合（元/股/%/万元） | 至 2026 一季报 |
 | 分红 | `data/lake/dividend/*.parquet` | 5,123 只 | `code, year, ex_date, dps` | 仅现金分红 | — |
-| **GBBQ 复权基线** | `data/fq/gbbq.parquet` | **195,120 行** | `code, market(0/1), date(YYYYMMDD), category, cash_div, split_ratio, rights_ratio, rights_price` | 通达信口径（分红/送转/配股） | 2026-11 更新 |
+| **GBBQ 复权基线** | `data/fq/gbbq.parquet` | **195,120 行** | `code(裸6位无后缀), market(0=深/1=沪/2=北交), date(YYYYMMDD), category, cash_div, split_ratio, rights_ratio, rights_price` | 通达信口径（分红/送转/配股） | 2026-11 更新 |
 
 各数据集体积：日线 674 MB、指数 118 MB、财务 2.4 GB、分红 21 MB。
+
+> 注：日线数据集整体最新日期实测为 **2026-11-20**；个别退市股（如 `002450.SZ`，数据止于 2021-05-31）更早。演示/验证请选用活跃股（如 `600519.SH`）。
 
 ---
 
@@ -63,16 +66,28 @@ UniQuant `gbbq.parquet` 提供 `code, market, date, category, cash_div, split_ra
 
 | QuantCore 列 | UniQuant 列 | 说明 |
 |---|---|---|
-| `symbol` | `code` + `market` | `market` 0→`.SH`、1→`.SZ`（拼接规范代码） |
+| `symbol` | `code` + `market` | `market` **0→`.SZ`、1→`.SH`、2→`.BJ`**（拼接规范代码；`code` 为裸 6 位数字，无交易所后缀，必须靠 `market` 消歧） |
 | `date` | `date` | int64 YYYYMMDD → date |
 | `cash` | `cash_div` | 每股现金分红 |
 | `split` | `split_ratio` | 送转股比例 |
 | `rights` | `rights_ratio` | 配股比例 |
 | `r_price` | `rights_price` | 配股价 |
 
+> ✅ **实证修订（v1.1）**：`market` 实测有**三个**取值（非报告初版的 0/1）。对全部 195,120 行按代码前缀分桶，**零例外**：`market=0` → 002/300/000/301/001（深市，117,131 行）；`market=1` → 600/603/688/601/605（沪市，69,686 行）；`market=2` → 920（**北交所**，8,303 行）。初版"0→SH、1→SZ"**沪深标反**且漏北交，已更正为 `0→SZ、1→SH、2→BJ`。
+>
+> 落地映射代码：
+> ```python
+> MKT = {0: ".SZ", 1: ".SH", 2: ".BJ"}
+> df["symbol"] = df["code"].astype(str).str.zfill(6) + df["market"].map(MKT)
+> df["date"]   = pd.to_datetime(df["date"].astype(str), format="%Y%m%d")
+> gbbq = df.rename(columns={"cash_div": "cash", "split_ratio": "split",
+>                           "rights_ratio": "rights", "rights_price": "r_price"})
+> # CorporateActionAdjuster 会自动补齐缺失的 cash/split/rights/r_price 列
+> ```
+
 该基线含分红/送转/配股**全要素**，故 QuantCore 可完整支持 qfq/hfq（**非仅现金分红**），优于仅用 `dividend/*.parquet`（`dps` 现金口径）。
 
-> ⚠️ 需确认 `market` 是否覆盖北交所（`920xxx`/`8xxxxx`）；若缺失，北交所复权不可用（但日线 raw 仍可用）。
+> ✅ **北交所覆盖已确认（v1.1）**：`market=2`（920 段，8,303 行）即北交所，GBBQ 基线**已覆盖**北交所，故 qfq/hfq 对北交所同样可用。（该条关闭初版开放问题 #5。）
 
 ---
 
@@ -86,7 +101,9 @@ QuantCore 财务因子链路仅由两个模块消费财务字段（`cross_sectio
 
 用于 PE/PB、Z_CNMM 财务排雷、TTM、Ohlson。列：
 
-- **键**：`symbol`、`report_period`、`ann_date`（+可选 `is_restated`）
+> ✅ **必填级说明（v1.1）**：`PITFinancialBridge` 的 `REQUIRED_COLUMNS` 实测**仅 3 个**——`symbol`、`report_period`、`ann_date`（`pit_fundamentals.py:83`）。下列流字段与水平字段均为**可选**，缺失时降级为 NaN（功能退化但不报错）。导入时优先保证 3 个键完整。
+
+- **键（硬必填）**：`symbol`、`report_period`、`ann_date`
   - `ann_date` 为正式公告日（PIT 生效 = `ann_date+1` 交易日），**缺失严格丢弃**。
 - **流字段（TTM，须 ≥4 个季度）**：`revenue_q`、`net_profit_q`、`ocf_q` —— 单位 **元**（单季，`compute_ttm_flow` 取近 4 期求和）
 - **水平字段（最新一期）**：`total_assets`、`total_liabilities`、`accounts_receivable`、`book_equity` —— 单位 **元**
@@ -96,7 +113,9 @@ QuantCore 财务因子链路仅由两个模块消费财务字段（`cross_sectio
 
 用于财务排雷/结构质量因子 `pit_*` 与 `qar_quality_score`（再经 `OrthogonalDualTrackEngine` 与技术轨正交融合）。列：
 
-- **键**：`symbol`、`report_period`、`pit_effective_date`（**已 PIT 对齐的生效日**，由上游算出）
+> ✅ **必填级说明（v1.1）**：`build_pit_cnmm_qar_panel` **硬必填**仅 4 列——`symbol`、`report_period`、`pit_effective_date`、`roe`（缺 `roe` 会 KeyError，见 `pit_cnmm_qar.py:63`）。下列其余指标列均为**可选**，走 `if k in g.columns` 守卫后缺失降级为 NaN。
+
+- **键（硬必填）**：`symbol`、`report_period`、`pit_effective_date`（**已 PIT 对齐的生效日**，由上游算出）
 - **指标列（比率单位 %，除注明外）**：
 
 | 列 | 含义 | 单位 |
@@ -154,7 +173,7 @@ QuantCore 财务因子链路仅由两个模块消费财务字段（`cross_sectio
 
 1. **`pit_effective_date` 不在 QuantCore 内计算**：宽表 B 要求该列已存在。须用 `PITFinancialBridge.filter_as_of()` 得到 `effective_date = ann_date + 1 交易日` 后回填。这是导入时必做的 PIT 对齐步骤。
 2. **单位统一**：宽表 B 比率为 **%**（`pit_roe` 截断 [-50,80]、`pit_gross_margin` [-20,98] 佐证），UniQuant 已为 %，直接透传；`asset_turnover` 为比率（0.6），`goodwill/book_equity` 为元。唯独 `roe_deduct` 需用 `加权净资产收益率(每股指标)` 或回退 `净资产收益率`。
-3. **金融机构豁免**：`KNOWN_FINANCIAL_CODES`（`pit_cnmm_qar.py:20-33`，银行/保险/券商）+ 毛利率/应收全零检测，自动置安全分 0。UniQuant 对银行的 `gross_margin` 常为 0，**正好触发该豁免——导入时保留 0 值即可，勿误清洗**。
+3. **金融机构豁免（v1.1 修正）**：豁免有**两条**独立路径（`pit_cnmm_qar.py:87-99`）——① 代码在 `KNOWN_FINANCIAL_CODES`（`:20-33`，银行/保险/券商）白名单内，直接豁免；② **非白名单**股票需 `gross_margin` **与** `ar_days` **同时** >80% 为零/NaN（`:98`：`gm_zero > 0.80 and ar_zero > 0.80`）才豁免。⚠️ 初版"毛利率 0 即触发"**不完整**——单看毛利率为零不够，还需应收周转天数同步为零。UniQuant 对银行的 `gross_margin`/`ar_days` 常同时为 0，**正好走路径②触发豁免——导入时保留 0 值即可，勿误清洗**。
 4. **TTM 窗口**：`compute_ttm_flow` 要求 `len(valid) ≥ 4`，否则 PE/Z_CNMM 返回 None/FAIL_CLOSED——UniQuant 财务须有 ≥4 期连续季报。
 5. **`净利润` 0 填充风险**：务必用 `归属于母公司所有者的净利润`，否则 TTM/PE 失真。
 6. **勿全量加载**：财务宽表 577 列含约 200 个 `colNNN` 占位列，按上述白名单（约 24 字段）子集加载，避免 2.4GB 拖慢。
@@ -177,7 +196,7 @@ QuantCore 财务因子链路仅由两个模块消费财务字段（`cross_sectio
 ## 5. 验证方案
 
 1. **schema 一致性**：导入后抽查 `LakeStorageManager.read_daily("600519.SH")` 列集与数据范围。
-2. **复权正确性**：对发生过送转/分红的股票（如 `002450.SZ`）比对 `CorporateActionAdjuster` qfq 结果与原始价格，验证 `adj_close × adj_volume == close × volume`。
+2. **复权正确性**：对发生过送转/分红的**活跃**股票（如 `600519.SH`；勿用已退市的 `002450.SZ`，其数据止于 2021-05-31）比对 `CorporateActionAdjuster` qfq 结果与原始价格，验证 `adj_close × adj_volume == close × volume`。另需覆盖一只北交所股（`market=2`，如 `920xxx.BJ`）确认 `0/1/2` 三段映射均正确。
 3. **PIT 对齐**：验证 `PITFinancialBridge.filter_as_of()` 严格使用 `财报公告日期 + 1 交易日`，且缺失 `ann_date` 被丢弃。
 4. **财务因子端到端**：用导入数据跑 `build_pit_cnmm_qar_panel` 与 `ZCNMMCalculator`，检查 `coverage_ratio`、`forensic_safe_mask` 合理，金融机构豁免生效。
 5. **回归**：复跑 4 层 AST 守卫 + 全量测试 + 覆盖率（≥70%）确认无破坏。
@@ -188,14 +207,14 @@ QuantCore 财务因子链路仅由两个模块消费财务字段（`cross_sectio
 
 | # | 风险 | 处置 |
 |---|---|---|
-| 1 | 财务 577 列含 ~200 个 `colNNN` 占位列（baostock 原始宽表） | 按白名单 ~24 字段子集加载 |
+| 1 | 财务 577 列含 **182** 个 `colNNN` 占位列（baostock 原始宽表） | 按白名单 ~24 字段子集加载 |
 | 2 | 单位不一致（元/股/%/万元混杂） | 逐列归一（§3.4） |
-| 3 | `净利润` 部分期 0 填充 | 改用 `归属于母公司所有者的净利润` |
-| 4 | `roe_deduct` 无同名列 | 用 `加权净资产收益率(每股指标)` 或回退 `roe` |
-| 5 | GBBQ 北交所覆盖待确认 | 检查 `market` 是否含 BJ；缺失则北交所仅 raw |
+| 3 | `净利润` 部分期 0 填充（**已实证**：`300123.SZ` 41 期中 21 期为 0） | 改用 `归属于母公司所有者的净利润` |
+| 4 | `roe_deduct` 无同名列 | 用 `加权净资产收益率(每股指标)` 或回退 `roe`（`pit_cnmm_qar.py:63`） |
+| 5 | ~~GBBQ 北交所覆盖待确认~~ **已关闭（v1.1）**：`market=2`（920 段，8,303 行）即北交所，已覆盖 | 无需处置；qfq/hfq 北交所可用 |
 | 6 | 指数 volume 口径非股 | 指数仅用 `close` |
 | 7 | `财报公告日期` 缺失/时滞 | PIT 对齐严格校验 `ann_date ≥ report_period` |
 
 ---
 
-*本报告基于对 UniQuant 数据湖与 QuantCore 源码的实证核查；所有字段映射均经实际文件采样验证。*
+*本报告基于对 UniQuant 数据湖与 QuantCore 源码的实证核查；所有字段映射均经实际文件采样验证。v1.1 修订均已用一手数据/源码复核（GBBQ market 三值映射、财务豁免双条件、必填级、实测数字）。*
