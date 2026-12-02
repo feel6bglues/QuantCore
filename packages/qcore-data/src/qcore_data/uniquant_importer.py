@@ -210,8 +210,15 @@ class UniQuantImporter:
         *,
         symbol: str | None = None,
         is_ytd_cumulative: bool = True,
+        impute_missing_ann_date: bool = False,
     ) -> pd.DataFrame:
-        """Build QuantCore Table A (`PITFinancialBridge`) from UniQuant Chinese financial wide table."""
+        """Build QuantCore Table A (`PITFinancialBridge`) from UniQuant Chinese financial wide table.
+
+        By default a filing with a missing `ann_date` is strictly dropped (no-lookahead).
+        Set ``impute_missing_ann_date=True`` to instead impute it from the report period
+        (annual +120d, interim +60d) — the reference-project convention — recovering
+        filings that would otherwise be silently lost.
+        """
         if raw_fin_df is None or raw_fin_df.empty:
             return pd.DataFrame(columns=["symbol", "report_period", "ann_date"])
 
@@ -231,10 +238,29 @@ class UniQuantImporter:
 
         for req in ("report_period", "ann_date"):
             if req not in df.columns:
+                # With imputation enabled a wholly-absent ann_date column is recoverable
+                # (it becomes all-NaN, then filled from report_period), so don't hard-fail.
+                if req == "ann_date" and impute_missing_ann_date:
+                    df["ann_date"] = pd.NaT
+                    continue
                 raise DataContractError(f"UniQuant financial frame missing required column mapped to '{req}'.")
 
         df["report_period"] = _parse_yyyymmdd_series(df["report_period"])
         df["ann_date"] = _parse_yyyymmdd_series(df["ann_date"])
+        if impute_missing_ann_date:
+            # Reference-project fallback (UniQuant/Wyckoff): impute a MISSING announcement
+            # date from the report period — annual (Dec) +120d, interim (Q1/H1/Q3) +60d.
+            # Only fills NaN; a real ann_date is never overridden. Imputed dates are
+            # strictly after report_period, so the no-lookahead invariant still holds.
+            def _impute(row_ann: date | None, row_rp: date | None) -> date | None:
+                if not pd.isna(row_ann):
+                    return row_ann
+                if row_rp is None or pd.isna(row_rp):
+                    return None
+                delta = timedelta(days=120) if row_rp.month == 12 else timedelta(days=60)
+                return row_rp + delta
+
+            df["ann_date"] = [_impute(a, r) for a, r in zip(df["ann_date"], df["report_period"], strict=True)]
         # Strict PIT hygiene: drop missing ann_date or impossible ann_date < report_period
         df = df[df["report_period"].notna() & df["ann_date"].notna()].copy()
         df = df[df["ann_date"] >= df["report_period"]].copy()

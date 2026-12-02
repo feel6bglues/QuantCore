@@ -34,14 +34,10 @@ from qcore_data import AkShareLiveAdapter, DualSourceMarketAdapter, HAConnection
 from qcore_infra import atomic_write_json  # noqa: E402
 
 
-def fetch_all_a_share_symbols() -> list[str]:
-    """Fetch complete live A-share symbol list (~5,200 stocks across SH/SZ/BJ) via AkShare."""
-    import akshare as ak  # optional live dependency
-
-    spot = ak.stock_zh_a_spot_em()
-    codes = sorted(str(c).zfill(6) for c in spot["代码"].dropna().unique())
+def build_symbol_universe(codes: list[str] | set[str]) -> list[str]:
+    """Map bare 6-digit codes to canonical SH/SZ/BJ symbols (pure, offline-testable)."""
     out: list[str] = []
-    for c in codes:
+    for c in sorted(str(x).zfill(6) for x in codes):
         if c.startswith(("600", "601", "603", "605", "688", "689")):
             out.append(f"{c}.SH")
         elif c.startswith(("000", "001", "002", "003", "300", "301")):
@@ -49,6 +45,20 @@ def fetch_all_a_share_symbols() -> list[str]:
         elif c.startswith(("43", "83", "87", "88", "920")):
             out.append(f"{c}.BJ")
     return sorted(set(out))
+
+
+def fetch_all_a_share_symbols() -> list[str]:
+    """Fetch complete live A-share symbol list (~5,500 stocks across SH/SZ/BJ) via AkShare.
+
+    Uses `stock_info_a_code_name` (static code registry) rather than `stock_zh_a_spot_em`
+    ( realtime quote snapshot): the registry covers all three exchanges including Beijing
+    (43/83/87/88/920) and is not subject to the push2 realtime-quote rate limit.
+    """
+    import akshare as ak  # optional live dependency
+
+    info = ak.stock_info_a_code_name()
+    codes = [str(c).zfill(6) for c in info["code"].dropna().unique()]
+    return build_symbol_universe(codes)
 
 
 def classify_tier(symbol: str, large_mid_set: set[str]) -> str:
