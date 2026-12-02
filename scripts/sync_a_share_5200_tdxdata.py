@@ -454,7 +454,10 @@ def main() -> int:
         type=Path,
         action="append",
         default=None,
-        help="Path(s) to TDX connect.cfg files (defaults to tc + wyckoff connect.cfg merged & IP-deduplicated).",
+        help=(
+            "Path(s) to TDX connect.cfg files (defaults to DEFAULT_CONNECT_CFG_PATHS merged "
+            "& IP-deduplicated with built-in DEFAULT_TDX_NODES fallback)."
+        ),
     )
     parser.add_argument(
         "--pull-mode",

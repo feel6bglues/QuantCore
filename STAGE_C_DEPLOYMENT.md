@@ -10,24 +10,31 @@ python3 scripts/check_dag_boundaries.py packages
 uv run pytest
 ```
 
-## 2. 全市场 5,200 股历史回填（首次运行）
+## 2. 全市场 5,500+ 股与扩展底座初始化（首次冷启动）
 ```bash
-uv run python scripts/sync_a_share_5200_tdxdata.py \
+# 2.1 在线全量拉取活跃日线（2004-01-01 至今，默认 workers = cpu_count - 4）
+.venv/bin/python scripts/sync_a_share_5200_tdxdata.py \
   --lake-dir ./data_lake \
   --mode full \
   --start-date 2004-01-01 \
-  --workers 12
+  --sync-gbbq \
+  --sync-financials
+
+# 2.2 若有离线通达信包（day/、fin/、gpsj/），可按需独立重建/校验各历史底座：
+.venv/bin/python scripts/build_delisted_from_day.py --day-dir ./day --lake-dir ./data_lake
+.venv/bin/python scripts/build_financials_from_fin.py --fin-dir ./fin --lake-dir ./data_lake
+.venv/bin/python scripts/build_chip_margin_from_gpsj.py --gpsj-dir ./gpsj --lake-dir ./data_lake
 ```
-- `HAConnectionPool.probe_all()` 自动测速 6 个通达信 TCP 7709 节点并按延迟排序；单节点或单标失败自动降级至 `AkShareAdapter`。
-- 输出分池冷热 Parquet 湖（`tier1_largemid.parquet` / `tier2_smallmain.parquet` / `tier3_star.parquet`）与 `pre_market_sla.json`。
+- `HAConnectionPool.probe_all(verify_tdx=True)` 自动合并本地 `~/.local/share/tdxcfv/drive_c/tc/connect.cfg`、`/opt/apps/com.tdx.tdxcfv/files/tc/connect.cfg`、`connect.cfg` 与内置 20 个高速节点去重探测；单节点或单标失败自动降级至 `AkShareLiveAdapter`。
+- 输出分池冷热 Parquet 湖（`tier2_smallmain.parquet` / `tier3_star.parquet` / `tier4_beijing.parquet` / `delisted.parquet` / `hot_eod_300d.parquet`）、PIT 财务三表、`pit_chip_margin.parquet` 与 `pre_market_sla.json`。
 
-## 3. 每日盘后定时任务（Linux cron — 工作日 15:10 & 15:20 CST）
+## 3. 每日盘后定时任务（Linux cron — 工作日 15:20 & 15:30 CST）
 ```cron
-# 15:10 CST 增量拉取全市场日线并写入 SLA 门控（更新率 <95% 自动标 RED 熔断）
-10 15 * * 1-5 cd /opt/QuantCore && uv run python scripts/sync_a_share_5200_tdxdata.py --lake-dir ./data_lake --mode daily --workers 16 >> ./logs/sync.log 2>&1
+# 15:20 CST 增量同步（内置 AShareTradeCalendar 非交易日跳过 + 日线 3 日安全回溯 + GBBQ + mootdx 在线财务 MD5 增量合库）
+20 15 * * 1-5 /home/james/Documents/Project/QuantCore/scripts/run_daily_data_sync.sh >> /home/james/Documents/Project/QuantCore/logs/daily_sync.log 2>&1
 
-# 15:20 CST 执行影子模拟盘（Fail-Closed 门控 + PaperBrokerGateway + SQLite WAL + EODReconciler）
-20 15 * * 1-5 cd /opt/QuantCore && uv run python scripts/run_daily_shadow_eod.py --state-dir ./shadow_state --sla-path ./data_lake/pre_market_sla.json --signals-json ./signals/latest_signals.json >> ./logs/shadow.log 2>&1
+# 15:30 CST 执行影子模拟盘（Fail-Closed 门控 + PaperBrokerGateway + SQLite WAL + EODReconciler）
+30 15 * * 1-5 cd /home/james/Documents/Project/QuantCore && .venv/bin/python scripts/run_daily_shadow_eod.py --state-dir ./shadow_state --sla-path ./data_lake/pre_market_sla.json --signals-json ./signals/latest_signals.json >> ./logs/shadow.log 2>&1
 ```
 
 ## 4. 生产默认风控与配权参数（经 2,999 股 × 22 年四路消融验证）

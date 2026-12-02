@@ -270,3 +270,41 @@ def test_sync_universe_financials_only_updates_pit_lake(tmp_path):
     mock_pool.assert_not_called()
     assert (tmp_path / "pit_fundamentals.parquet").exists()
     assert (tmp_path / "pit_cnmm_qar.parquet").exists()
+
+
+def test_import_uniquant_base_skip_delisted_preserves_existing(tmp_path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "import_uq_under_test", Path(__file__).parent.parent / "scripts" / "import_uniquant_base.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    uq = tmp_path / "uq"
+    lake = tmp_path / "lake"
+    (uq / "data" / "lake" / "quotes" / "daily").mkdir(parents=True)
+    (uq / "data" / "lake" / "quotes" / "index").mkdir(parents=True)
+    (uq / "data" / "fq").mkdir(parents=True)
+    lake.mkdir(parents=True)
+
+    # Corrupted UniQuant delisted file must not overwrite clean existing delisted.parquet when skip_delisted=True
+    pd.DataFrame([{"date": "2020-01-06", "open": 0.1, "high": 0.1, "low": 0.1, "close": 0.1, "volume": 100.0, "amount": 10.0}]).to_parquet(
+        uq / "data" / "lake" / "quotes" / "daily" / "000018.SZ.parquet", index=False
+    )
+    pd.DataFrame([{"date": "2026-12-02", "open": 3000.0, "high": 3010.0, "low": 2990.0, "close": 3005.0, "volume": 1000.0, "amount": 3e6}]).to_parquet(
+        uq / "data" / "lake" / "quotes" / "index" / "000001.SH.parquet", index=False
+    )
+    pd.DataFrame(
+        [{"code": "600519", "market": 1, "date": 20260626, "category": 1, "cash_div": 5.0, "split_ratio": 0.0, "rights_ratio": 0.0, "rights_price": 0.0}]
+    ).to_parquet(uq / "data" / "fq" / "gbbq.parquet", index=False)
+
+    sentinel = pd.DataFrame([{"date": pd.Timestamp("2020-01-06"), "open": 0.27, "high": 0.27, "low": 0.27, "close": 0.27, "volume": 500.0, "amount": 135.0, "symbol": "000018.SZ"}])
+    sentinel.to_parquet(lake / "delisted.parquet", index=False)
+
+    manifest = mod.import_uniquant_base(uq, lake, skip_delisted=True)
+    assert manifest["delisted_skipped"] is True
+    preserved = pd.read_parquet(lake / "delisted.parquet")
+    assert float(preserved["close"].iloc[0]) == pytest.approx(0.27)
+    assert (lake / "indices.parquet").exists()
+    assert (lake / "gbbq.parquet").exists()
