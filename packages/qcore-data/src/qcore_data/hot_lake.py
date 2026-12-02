@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import threading
 from collections.abc import Mapping, Sequence
+from typing import Any
 import uuid
 
 import pandas as pd
@@ -27,29 +28,54 @@ class HotLakeManager:
         self.rolling_days = int(rolling_days)
         self.hot_path = self.lake_dir / f"hot_eod_{self.rolling_days}d.parquet"
 
-    def build_hot_lake(self, symbol_frames: Mapping[str, pd.DataFrame]) -> Path:
-        parts: list[pd.DataFrame] = []
-        for sym, df in symbol_frames.items():
-            if df is None or df.empty:
-                continue
-            sub = df.sort_values("date").tail(self.rolling_days).copy()
-            sub["symbol"] = to_canonical_symbol(sym)
-            parts.append(sub)
-        if not parts:
-            raise DataStorageError("Cannot build hot lake from empty symbol_frames.")
-        combined = pd.concat(parts, ignore_index=True)
+    def _write_hot_parquet(self, df: pd.DataFrame) -> Path:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
 
         lock_p = self.hot_path.parent / f".{self.hot_path.name}.lock"
         tmp = self.hot_path.parent / f".hot.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp"
+        table = pa.Table.from_pandas(df, preserve_index=False)
         with process_thread_lock(lock_p, shared=False):
             try:
-                combined.to_parquet(tmp, index=False)
+                pq.write_table(table, tmp, compression="snappy", use_dictionary=True)
                 os.replace(tmp, self.hot_path)
             except Exception:
                 if tmp.exists():
                     tmp.unlink(missing_ok=True)
                 raise
         return self.hot_path
+
+    def build_hot_lake_from_frame(self, combined_df: pd.DataFrame) -> Path:
+        """Vectorized rolling hot-lake builder from a single consolidated DataFrame."""
+        if combined_df is None or combined_df.empty:
+            raise DataStorageError("Cannot build hot lake from empty DataFrame.")
+        work = combined_df.copy()
+        work["date"] = pd.to_datetime(work["date"])
+        work = (
+            work.drop_duplicates(subset=["symbol", "date"], keep="last")
+            .sort_values(["symbol", "date"])
+            .groupby("symbol", sort=False)
+            .tail(self.rolling_days)
+            .reset_index(drop=True)
+        )
+        return self._write_hot_parquet(work)
+
+    def build_hot_lake(self, symbol_frames: Mapping[str, pd.DataFrame]) -> Path:
+        parts: list[pd.DataFrame] = []
+        for sym, df in symbol_frames.items():
+            if df is None or df.empty:
+                continue
+            canon = to_canonical_symbol(sym)
+            if "symbol" in df.columns and (df["symbol"] == canon).all():
+                parts.append(df)
+            else:
+                sub = df.copy()
+                sub["symbol"] = canon
+                parts.append(sub)
+        if not parts:
+            raise DataStorageError("Cannot build hot lake from empty symbol_frames.")
+        combined = pd.concat(parts, ignore_index=True)
+        return self.build_hot_lake_from_frame(combined)
 
     def load_hot_lake(self, symbols: Sequence[str] | None = None) -> pd.DataFrame:
         lock_p = self.hot_path.parent / f".{self.hot_path.name}.lock"
@@ -61,6 +87,94 @@ class HotLakeManager:
             wanted = {to_canonical_symbol(s) for s in symbols}
             df = df[df["symbol"].isin(wanted)].copy()
         return df
+
+    def update_hot_lake_from_frame(self, new_df: pd.DataFrame) -> Path:
+        """Vectorized incremental merge of `new_df` into the rolling hot lake."""
+        if new_df is None or new_df.empty:
+            raise DataStorageError("Cannot update hot lake from empty DataFrame.")
+        existing = self.load_hot_lake()
+        if existing.empty:
+            return self.build_hot_lake_from_frame(new_df)
+        existing["date"] = pd.to_datetime(existing["date"])
+        incoming = new_df.copy()
+        incoming["date"] = pd.to_datetime(incoming["date"])
+        return self.build_hot_lake_from_frame(pd.concat([existing, incoming], ignore_index=True))
+
+    def update_hot_lake(self, symbol_frames: Mapping[str, pd.DataFrame]) -> Path:
+        """Incrementally merge `symbol_frames` into the rolling hot lake (retaining `rolling_days`)."""
+        parts: list[pd.DataFrame] = []
+        for raw_sym, df in symbol_frames.items():
+            if df is None or df.empty:
+                continue
+            canon = to_canonical_symbol(raw_sym)
+            if "symbol" in df.columns and (df["symbol"] == canon).all():
+                parts.append(df)
+            else:
+                sub = df.copy()
+                sub["symbol"] = canon
+                parts.append(sub)
+        if not parts:
+            raise DataStorageError("Cannot update hot lake from empty symbol_frames.")
+        return self.update_hot_lake_from_frame(pd.concat(parts, ignore_index=True))
+
+    def merge_live_quotes(
+        self,
+        quotes_by_sym: Mapping[str, Mapping[str, Any]],
+        trade_date: date,
+        base_df: pd.DataFrame | None = None,
+    ) -> tuple[dict[str, pd.DataFrame], set[str]]:
+        """Merge batch TDX quotes onto the hot EOD base in memory (Wyckoff `IntradayMemoryMerger` parity).
+
+        - Truncates base bars strictly `< trade_date` to prevent duplicate/stale day rows.
+        - Skips suspended quotes (`is_suspended` or `price <= 0` or `volume_shares <= 0`) and
+          records them in the returned `suspended_symbols` set.
+        - Returns `(merged_frames_by_symbol, suspended_symbols)`.
+        """
+        hot_df = self.load_hot_lake() if base_df is None else base_df.copy()
+        if hot_df.empty:
+            return {}, set()
+
+        hot_df["date"] = pd.to_datetime(hot_df["date"])
+        trade_ts = pd.Timestamp(trade_date)
+        hot_df = hot_df[hot_df["date"] < trade_ts]
+
+        merged: dict[str, pd.DataFrame] = {}
+        suspended: set[str] = set()
+        norm_quotes = {to_canonical_symbol(k): v for k, v in quotes_by_sym.items()}
+
+        for raw_sym, grp in hot_df.groupby("symbol", sort=False):
+            canon = str(raw_sym)
+            sub = grp.sort_values("date").tail(max(1, self.rolling_days - 1)).reset_index(drop=True)
+            q = norm_quotes.get(canon)
+            if q is None:
+                merged[canon] = sub
+                continue
+            price = float(q.get("price", 0.0) or 0.0)
+            vol_shares = float(q.get("volume_shares", 0.0) or 0.0)
+            if bool(q.get("is_suspended", False)) or price <= 0.0 or vol_shares <= 0.0:
+                suspended.add(canon)
+                merged[canon] = sub
+                continue
+            open_px = float(q.get("open", price) or price)
+            high_px = max(float(q.get("high", price) or price), open_px, price)
+            low_px = min(float(q.get("low", price) or price), open_px, price)
+            row = pd.DataFrame(
+                [
+                    {
+                        "date": trade_ts,
+                        "open": open_px,
+                        "high": high_px,
+                        "low": low_px,
+                        "close": price,
+                        "volume": vol_shares,
+                        "amount": float(q.get("amount", 0.0) or 0.0),
+                        "symbol": canon,
+                    }
+                ]
+            )
+            merged[canon] = pd.concat([sub, row], ignore_index=True).tail(self.rolling_days).reset_index(drop=True)
+
+        return merged, suspended
 
 
 @dataclass(frozen=True, slots=True)

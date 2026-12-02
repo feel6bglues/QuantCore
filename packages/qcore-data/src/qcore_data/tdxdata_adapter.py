@@ -14,7 +14,9 @@ from __future__ import annotations
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import date
+import ipaddress
 import logging
+import multiprocessing
 import queue
 import re
 import socket
@@ -47,27 +49,75 @@ FREQ_TO_CATEGORY: dict[str, int] = {
     "60m": 3,
 }
 
+DEFAULT_CONNECT_CFG_PATHS: tuple[Path, ...] = (
+    Path("/opt/apps/com.tdx.tdxcfv/files/tc/connect.cfg"),
+    Path("/home/james/Documents/Project/wyckoff/connect.cfg"),
+)
+
 DEFAULT_TDX_NODES: tuple[tuple[str, str, int], ...] = (
-    ("招商证券深圳", "119.147.212.81", 7709),
-    ("华泰证券南京", "221.231.141.60", 7709),
-    ("国泰君安上海", "114.80.63.12", 7709),
     ("东方证券上海", "180.153.18.170", 7709),
-    ("中信证券北京", "218.108.98.244", 7709),
-    ("广发证券广州", "120.232.150.116", 7709),
+    ("东方证券金桥电信", "101.230.66.1", 7709),
+    ("东方证券高桥电信", "114.80.145.191", 7709),
+    ("通达信上海双线主站11", "123.60.73.44", 7709),
+    ("通达信上海双线主站9", "121.36.225.169", 7709),
+    ("通达信上海双线主站10", "123.60.70.228", 7709),
+    ("通达信上海双线主站2", "122.51.120.217", 7709),
+    ("通达信上海双线主站8", "118.25.98.114", 7709),
 )
 
 
+def _resolve_ipv4_host(host: str) -> str | None:
+    """Return IPv4 literal for `host` (resolving domain names); return None for IPv6."""
+    if ":" in host:
+        return None
+    try:
+        ip = ipaddress.ip_address(host)
+        return host if ip.version == 4 else None
+    except ValueError:
+        pass
+    try:
+        resolved = socket.gethostbyname(host)
+        return resolved if ":" not in resolved else None
+    except OSError:
+        return host
+
+
+def deduplicate_nodes_by_ip(nodes: Sequence[ServerNode], resolve_dns: bool = True) -> list[ServerNode]:
+    """Resolve domain hosts (e.g. `tdxhq.dfzq.com.cn`) and deduplicate nodes by `(ip, port)`.
+
+    Two cfg entries sharing one resolved IP (like `tdxhq.dfzq.com.cn` and `101.230.66.1`)
+    would otherwise assign two pool workers to the same server IP and trigger TDX's
+    per-client-IP concurrency throttle.
+    """
+    seen: set[tuple[str, int]] = set()
+    unique: list[ServerNode] = []
+    for node in nodes:
+        eff_host = _resolve_ipv4_host(node.host) if resolve_dns else node.host
+        if not eff_host or ":" in eff_host:
+            continue
+        key = (eff_host, int(node.port))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(
+            ServerNode(
+                name=node.name,
+                host=eff_host,
+                port=int(node.port),
+                latency_ms=node.latency_ms,
+                failures=node.failures,
+            )
+        )
+    return unique
+
+
 def load_tdx_nodes_from_cfg(cfg_path: str | Path) -> list[ServerNode]:
-    """Parse a TDX `connect.cfg` `[HQHOST]` block into `ServerNode`s (the Wyckoff IP pool).
+    """Parse a TDX `connect.cfg` `[HQHOST]` block into `ServerNode`s.
 
     `connect.cfg` is a GBK-encoded Windows-INI written by the Tongdaxin terminal. The `[HQHOST]`
     section holds the real-time quote hosts as `HostName01`/`IPAddress01`/`Port01` triplets
     indexed by a shared numeric suffix (so `HostName10` pairs with `IPAddress10`, NOT `HostName1`).
-    This mirrors the reference Wyckoff `connection_pool._load_from_cfg`: only the quote block
-    (`[HQHOST]`, port 7709) is taken — `[DSHOST]` is a different service (port 7721) QuantCore
-    does not use — and IPv6 addresses are skipped because the wire client connects over IPv4.
-
-    Returns nodes in ascending index order; empty list if the file/section is absent or malformed.
+    Only `[HQHOST]` (port 7709) is taken and IPv6 addresses are skipped (wire client is IPv4).
     """
     path = Path(cfg_path)
     if not path.exists():
@@ -77,7 +127,6 @@ def load_tdx_nodes_from_cfg(cfg_path: str | Path) -> list[ServerNode]:
     if not hq_block:
         return []
     block = hq_block.group(1)
-    # Collect HostName{N} / IPAddress{N} / Port{N} keyed by their shared index suffix.
     by_idx: dict[str, dict[str, str]] = {}
     for key_prefix, field in (("HostName", "name"), ("IPAddress", "host"), ("Port", "port")):
         for idx, val in re.findall(rf"{key_prefix}(\d+)=([^\r\n]+)", block):
@@ -88,7 +137,6 @@ def load_tdx_nodes_from_cfg(cfg_path: str | Path) -> list[ServerNode]:
         host = entry.get("host", "")
         port_s = entry.get("port", "")
         name = entry.get("name", f"HQ-{idx}")
-        # Skip blanks and IPv6 literals (Wyckoff parity) — wire client is IPv4.
         if not host or not port_s or ":" in host:
             continue
         try:
@@ -96,6 +144,21 @@ def load_tdx_nodes_from_cfg(cfg_path: str | Path) -> list[ServerNode]:
         except ValueError:
             continue
     return nodes
+
+
+def load_tdx_nodes_from_cfgs(
+    cfg_paths: Sequence[str | Path] | None = None,
+    include_defaults: bool = True,
+    resolve_dns: bool = True,
+) -> list[ServerNode]:
+    """Load, merge, and IP-deduplicate `[HQHOST]` nodes across multiple `connect.cfg` files."""
+    paths = list(cfg_paths) if cfg_paths is not None else list(DEFAULT_CONNECT_CFG_PATHS)
+    collected: list[ServerNode] = []
+    for p in paths:
+        collected.extend(load_tdx_nodes_from_cfg(p))
+    if include_defaults:
+        collected.extend(ServerNode(n, h, p) for n, h, p in DEFAULT_TDX_NODES)
+    return deduplicate_nodes_by_ip(collected, resolve_dns=resolve_dns)
 
 
 @dataclass(slots=True)
@@ -113,33 +176,77 @@ class HAConnectionPool:
     def __init__(
         self,
         nodes: list[ServerNode] | None = None,
-        probe_timeout_sec: float = 0.5,
-        cfg_path: str | Path | None = None,
+        probe_timeout_sec: float = 0.8,
+        cfg_path: str | Path | Sequence[str | Path] | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._probe_timeout = float(probe_timeout_sec)
         if nodes is not None:
             self._nodes: list[ServerNode] = list(nodes)
         elif cfg_path is not None:
-            # Config-driven pool (Wyckoff parity): the real quote IP pool from a TDX
-            # `connect.cfg`, giving production 10+ nodes to shard across. Falls back to the
-            # hardcoded defaults when the file is missing or yields nothing.
-            cfg_nodes = load_tdx_nodes_from_cfg(cfg_path)
-            self._nodes = cfg_nodes or [ServerNode(n, h, p) for n, h, p in DEFAULT_TDX_NODES]
+            if isinstance(cfg_path, (str, Path)):
+                cfg_nodes = deduplicate_nodes_by_ip(load_tdx_nodes_from_cfg(cfg_path), resolve_dns=True)
+                self._nodes = cfg_nodes or [ServerNode(n, h, p) for n, h, p in DEFAULT_TDX_NODES]
+            else:
+                merged = load_tdx_nodes_from_cfgs(cfg_path, include_defaults=True, resolve_dns=True)
+                self._nodes = merged or [ServerNode(n, h, p) for n, h, p in DEFAULT_TDX_NODES]
         else:
-            self._nodes = [ServerNode(n, h, p) for n, h, p in DEFAULT_TDX_NODES]
+            merged = load_tdx_nodes_from_cfgs(DEFAULT_CONNECT_CFG_PATHS, include_defaults=True, resolve_dns=True)
+            self._nodes = merged or [ServerNode(n, h, p) for n, h, p in DEFAULT_TDX_NODES]
 
-    def probe_all(self, max_workers: int = 6) -> list[ServerNode]:
-        """Concurrently TCP-probe all configured TDX nodes and sort by latency."""
-        def _probe(node: ServerNode) -> ServerNode:
-            t0 = time.perf_counter()
+    def probe_all(self, max_workers: int = 16, verify_tdx: bool = True) -> list[ServerNode]:
+        """Concurrently probe all configured TDX nodes and rank by actual request latency.
+
+        When `verify_tdx=True` and `tdxdata` is available, each node runs a full C02/auth
+        handshake plus a 1-bar probe (`600519.SH`) so SYN-only zombie nodes (e.g. nodes that
+        accept TCP SYN but time out on protocol frames) are marked failed instead of poisoning
+        downstream worker pools.
+        """
+        tdx_probe_ready = False
+        if verify_tdx:
             try:
-                with socket.create_connection((node.host, node.port), timeout=self._probe_timeout):
-                    node.latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-                    node.failures = 0
-            except OSError:
+                from tdxdata.client import C02, build_auth  # noqa: F401
+                from tdxdata.commands.bars import build_bars_req  # noqa: F401
+
+                tdx_probe_ready = True
+            except ImportError:
+                tdx_probe_ready = False
+
+        def _probe(node: ServerNode) -> ServerNode:
+            sock: socket.socket | None = None
+            try:
+                if not tdx_probe_ready:
+                    t0 = time.perf_counter()
+                    with socket.create_connection((node.host, node.port), timeout=self._probe_timeout):
+                        node.latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                        node.failures = 0
+                    return node
+
+                from tdxdata.client import C02, build_auth
+                from tdxdata.commands.bars import build_bars_req
+
+                sock = socket.create_connection((node.host, node.port), timeout=self._probe_timeout)
+                sock.sendall(C02)
+                fast_recv_tdx_frame(sock, timeout_sec=self._probe_timeout)
+                sock.sendall(build_auth())
+                fast_recv_tdx_frame(sock, timeout_sec=self._probe_timeout)
+                req = build_bars_req(9, 1, "600519", 0, 1)
+                t0 = time.perf_counter()
+                sock.sendall(req)
+                resp = fast_recv_tdx_frame(sock, timeout_sec=self._probe_timeout)
+                if len(resp) <= 18:
+                    raise ConnectionError("empty TDX bar probe response")
+                node.latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                node.failures = 0
+            except Exception:
                 node.latency_ms = 9999.0
                 node.failures += 1
+            finally:
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
             return node
 
         with ThreadPoolExecutor(max_workers=min(max_workers, max(1, len(self._nodes)))) as ex:
@@ -403,7 +510,15 @@ class TdxDataFastAdapter:
         with self._client_lock:
             self._drop_client()
 
-    def _fetch_index_page(self, client: Any, cat: int, code6: str, market: int, start_off: int) -> list[dict[str, Any]]:
+    def _fetch_index_page(
+        self,
+        client: Any,
+        cat: int,
+        code6: str,
+        market: int,
+        start_off: int,
+        count: int | None = None,
+    ) -> list[dict[str, Any]]:
         """Fetch one page of INDEX bars via the index-safe decoder.
 
         `client.bars()` would route through tdxdata's stock `parse_bars_response`, which
@@ -415,7 +530,8 @@ class TdxDataFastAdapter:
         from tdxdata.client import maybe_decompress
         from tdxdata.commands.bars import build_bars_req
 
-        payload = build_bars_req(cat, market, code6, start_off, self._page_size)
+        req_count = int(count) if count is not None else self._page_size
+        payload = build_bars_req(cat, market, code6, start_off, req_count)
         # Send the request, then read exactly one length-delimited frame. The patched client
         # exposes its live socket as `.sock`; fall back to `_req` for unpatched/factory clients.
         if hasattr(client, "sock"):
@@ -428,6 +544,13 @@ class TdxDataFastAdapter:
             return []
         return parse_index_bars_response(raw[16:], cat)
 
+    def _estimate_first_page_size(self, start_date: date, end_date: date) -> int:
+        """Size page 0 to the requested date span (avoids decoding 800 bars for a 15-day incremental pull)."""
+        span_days = max(0, (end_date - start_date).days)
+        if span_days > 300:
+            return self._page_size
+        return max(20, min(self._page_size, span_days + 15))
+
     def _fetch_symbol_history(
         self,
         client: Any,
@@ -436,40 +559,35 @@ class TdxDataFastAdapter:
         end_date: date,
         max_pages: int,
     ) -> pd.DataFrame:
-        """Fetch + decode full daily history for ONE symbol over an EXPLICIT client.
+        """Fetch + decode daily history for ONE symbol over an EXPLICIT client.
 
         The caller owns `client` exclusively for the whole call, so no shared lock is needed
         here. Both the single-symbol path (`fetch_daily_raw`, passing the shared lock-guarded
-        client) and the universe pool (`UniverseTdxPool`, passing a per-worker dedicated socket)
-        funnel through this ONE method, keeping pagination + index/stock decode + cleaning in a
-        single place. An empty frame means "success, no bars in range" (NOT a node failure);
-        only a raised exception signals a node error to the caller's failover/retry logic.
+        client) and the universe pools (`UniverseTdxPool`, `ProcessUniversePool`) funnel through
+        this ONE method, keeping pagination + index/stock decode + cleaning in one place.
         """
         code6, _, _exch = canon.partition(".")
         market = market_code_int(canon)  # SZ=0, SH=1, BJ=2
         cat = FREQ_TO_CATEGORY["daily"]
-        # Indices (000001.SH / 399001.SZ / ...) append a 4-byte up/down_count tail per bar;
-        # tdxdata's stock `parse_bars_response` does NOT consume it -> pointer misalignment.
-        # Route index symbols through our index-safe raw decoder below.
         is_index = is_index_symbol(canon)
 
         pages: list[list[dict[str, Any]]] = []
+        start_off = 0
         for page_idx in range(max_pages):
-            start_off = page_idx * self._page_size
+            cur_count = self._estimate_first_page_size(start_date, end_date) if page_idx == 0 else self._page_size
             if is_index:
-                bars = self._fetch_index_page(client, cat, code6, market, start_off)
+                bars = self._fetch_index_page(client, cat, code6, market, start_off, count=cur_count)
             else:
-                # Installed tdxdata exposes `bars(category, code, start, count, market)`
-                # (positional category/code first); there is no `get_bars`.
-                bars = client.bars(cat, code6, start=start_off, count=self._page_size, market=market)
+                bars = client.bars(cat, code6, start=start_off, count=cur_count, market=market)
             if not bars:
                 break
             pages.append(list(bars))
+            start_off += len(bars)
             # Early stop once earliest bar is on or before start_date
             first_dt = str(bars[0].get("datetime", bars[0].get("date", "")))[:10]
             if first_dt and first_dt <= start_date.isoformat():
                 break
-            if len(bars) < self._page_size:
+            if len(bars) < cur_count:
                 break
         all_bars = assemble_reverse_pages(pages)
         if not all_bars:
@@ -647,62 +765,289 @@ class UniverseTdxPool:
                 results[sym] = pd.DataFrame()
         return results
 
+    def fetch_universe_quotes(
+        self,
+        symbols: Sequence[str],
+        batch_size: int = 60,
+    ) -> dict[str, dict[str, Any]]:
+        """Pull real-time quotes for MANY symbols across N nodes in parallel (60-80 per packet).
+
+        Mirrors Wyckoff `FastTdxPool.fetch_universe_quotes`: packs up to 80 stocks into a single
+        TDX quotes packet (~88 packets for the entire 5,200-stock A-share market), turning a
+        ~200s per-symbol loop into a ~2-6s burst. Returns `{canon_symbol: quote_dict}`.
+        """
+        from tdxdata.commands.quotes import build_quotes_req
+
+        if not symbols:
+            return {}
+        nodes = self._select_nodes(self._max_workers)
+        if not nodes:
+            raise ConnectionError("UniverseTdxPool: no healthy TDX nodes available for quotes")
+
+        eff_batch = max(1, min(int(batch_size), 80))
+        items: list[tuple[str, int, str]] = []
+        for raw_sym in symbols:
+            canon = to_canonical_symbol(raw_sym)
+            code6, _, _exch = canon.partition(".")
+            items.append((canon, market_code_int(canon), code6))
+
+        work_q: queue.Queue = queue.Queue()
+        num_batches = 0
+        for idx in range(0, len(items), eff_batch):
+            work_q.put((items[idx : idx + eff_batch], 0))
+            num_batches += 1
+
+        worker_nodes = nodes[: min(len(nodes), max(1, num_batches))]
+        results: dict[str, dict[str, Any]] = {}
+        results_lock = threading.Lock()
+
+        def quote_worker(node: ServerNode) -> None:
+            try:
+                client = self._build_worker_client(node)
+            except Exception:
+                self._adapter._pool.mark_failure(node.host, node.port)
+                return
+            consecutive_errors = 0
+            try:
+                while True:
+                    try:
+                        batch_items, attempt = work_q.get_nowait()
+                    except queue.Empty:
+                        return
+                    try:
+                        pairs = [(mkt, code6) for _canon, mkt, code6 in batch_items]
+                        raw_resp = client._req(build_quotes_req(pairs), secs=self._adapter._timeout)
+                        parsed_list = parse_batch_quotes_response(raw_resp)
+                        by_key = {(q["market"], q["code"]): q for q in parsed_list}
+                        with results_lock:
+                            for canon, mkt, code6 in batch_items:
+                                item = by_key.get((mkt, code6))
+                                if item is not None:
+                                    results[canon] = item
+                        if not parsed_list and attempt < self._max_retries:
+                            work_q.put((batch_items, attempt + 1))
+                        consecutive_errors = 0
+                    except Exception:
+                        consecutive_errors += 1
+                        if attempt < self._max_retries:
+                            work_q.put((batch_items, attempt + 1))
+                        if consecutive_errors >= self._circuit_break:
+                            return
+            finally:
+                self._adapter._close_quietly(client)
+
+        with ThreadPoolExecutor(max_workers=len(worker_nodes)) as ex:
+            futures = [ex.submit(quote_worker, node) for node in worker_nodes]
+            for fut in as_completed(futures):
+                fut.result()
+        return results
+
+
+def parse_batch_quotes_response(raw_resp: bytes) -> list[dict[str, Any]]:
+    """Decode a multi-stock TDX quotes frame (1..80 stocks per packet).
+
+    Ported from Wyckoff `FastTdxPool.parse_batch_quotes_response`:
+    - Decompresses payload via `maybe_decompress`.
+    - Supports arbitrary batch counts (bypassing `tdxdata.parse_quotes` single-stock limits).
+    - Converts `vol` (hands) to `volume_shares` (`* 100.0`) and flags `is_suspended` when
+      `price <= 0` or `vol <= 0`.
+    """
+    from tdxdata.client import maybe_decompress
+    from tdxdata.commands.quotes import get_price
+
+    if not raw_resp or len(raw_resp) < 20:
+        return []
+    dec = maybe_decompress(raw_resp)
+    if len(dec) < 20:
+        return []
+
+    b = dec[18:]
+    if len(b) < 11:
+        return []
+    (num_stock,) = struct.unpack("<H", b[0:2])
+    if num_stock <= 0 or num_stock > 200:
+        return []
+
+    pos = 2
+    out: list[dict[str, Any]] = []
+    for _ in range(num_stock):
+        if pos + 9 > len(b):
+            break
+        market, code_bytes, _active1 = struct.unpack("<B6sH", b[pos : pos + 9])
+        pos += 9
+        code_str = code_bytes.decode("ascii", errors="ignore").strip("\x00").zfill(6)
+
+        price_base, pos = get_price(b, pos)
+        lc_diff, pos = get_price(b, pos)
+        op_diff, pos = get_price(b, pos)
+        hi_diff, pos = get_price(b, pos)
+        lo_diff, pos = get_price(b, pos)
+        _rev0, pos = get_price(b, pos)
+        _rev1, pos = get_price(b, pos)
+        vol, pos = get_price(b, pos)
+        cur_vol, pos = get_price(b, pos)
+        if pos + 4 > len(b):
+            break
+        (amount_raw,) = struct.unpack("<f", b[pos : pos + 4])
+        pos += 4
+        _s_vol, pos = get_price(b, pos)
+        _b_vol, pos = get_price(b, pos)
+        _, pos = get_price(b, pos)
+        _, pos = get_price(b, pos)
+
+        bids: list[float] = []
+        asks: list[float] = []
+        bid_vols: list[int] = []
+        ask_vols: list[int] = []
+        for _ in range(5):
+            bd, pos = get_price(b, pos)
+            aq, pos = get_price(b, pos)
+            bv, pos = get_price(b, pos)
+            av, pos = get_price(b, pos)
+            bids.append(round((price_base + bd) / 100.0, 4))
+            asks.append(round((price_base + aq) / 100.0, 4))
+            bid_vols.append(int(bv))
+            ask_vols.append(int(av))
+
+        pos += 2
+        for _ in range(4):
+            _, pos = get_price(b, pos)
+        pos += 4
+
+        price = round(price_base / 100.0, 4)
+        last_close = round((price_base + lc_diff) / 100.0, 4)
+        open_px = round((price_base + op_diff) / 100.0, 4)
+        high_px = round((price_base + hi_diff) / 100.0, 4)
+        low_px = round((price_base + lo_diff) / 100.0, 4)
+        vol_hands = int(vol)
+        volume_shares = float(vol_hands) * 100.0
+        is_suspended = (price <= 0.0) or (vol_hands <= 0)
+        exch = "SH" if market == 1 else ("BJ" if market == 2 else "SZ")
+        out.append(
+            {
+                "market": int(market),
+                "code": code_str,
+                "symbol": f"{code_str}.{exch}",
+                "price": price,
+                "last_close": last_close,
+                "open": open_px,
+                "high": high_px,
+                "low": low_px,
+                "vol": vol_hands,
+                "cur_vol": int(cur_vol),
+                "volume_shares": volume_shares,
+                "amount": float(amount_raw),
+                "bid": bids,
+                "ask": asks,
+                "bid_vol": bid_vols,
+                "ask_vol": ask_vols,
+                "is_suspended": is_suspended,
+            }
+        )
+    return out
+
+
+_CANON_BAR_COLS: tuple[str, ...] = ("date", "open", "high", "low", "close", "volume", "amount", "symbol")
+
+
+def _encode_frames_to_arrow_ipc(frames: list[pd.DataFrame]) -> bytes:
+    """Concatenate worker frames in RAM and serialize as one zero-pickle Arrow IPC stream."""
+    if not frames:
+        return b""
+    import pyarrow as pa
+    import pyarrow.ipc as pa_ipc
+
+    shard = pd.concat(frames, ignore_index=True)
+    shard = shard[list(_CANON_BAR_COLS)].copy()
+    shard["date"] = pd.to_datetime(shard["date"])
+    for col in ("open", "high", "low", "close", "volume", "amount"):
+        shard[col] = pd.to_numeric(shard[col], errors="coerce").astype("float64")
+    shard["symbol"] = shard["symbol"].astype(str)
+    table = pa.Table.from_pandas(shard, preserve_index=False)
+    sink = pa.BufferOutputStream()
+    with pa_ipc.new_stream(sink, table.schema) as writer:
+        writer.write_table(table)
+    return sink.getvalue().to_pybytes()
+
+
+def _decode_arrow_ipc_shards(buffers: Sequence[bytes]) -> pd.DataFrame:
+    """Merge in-memory worker Arrow IPC buffers into one consolidated DataFrame."""
+    import pyarrow as pa
+    import pyarrow.ipc as pa_ipc
+
+    tables: list[pa.Table] = []
+    for buf in buffers:
+        if not buf:
+            continue
+        with pa_ipc.open_stream(pa.py_buffer(buf)) as reader:
+            tables.append(reader.read_all())
+    if not tables:
+        return pd.DataFrame(columns=list(_CANON_BAR_COLS))
+    merged = pa.concat_tables(tables) if len(tables) > 1 else tables[0]
+    df = merged.to_pandas()
+    df["date"] = pd.to_datetime(df["date"])
+    return df
+
 
 def _process_worker(
-    node_tuple: tuple[str, str, int],
-    symbols: list[str],
+    worker_idx: int,
+    node_tuples: list[tuple[str, str, int]],
+    work_q: Any,
+    done_q: Any,
     start_date: date,
     end_date: date,
     timeout_sec: float,
     page_size: int,
     max_pages: int,
     client_factory: Callable[[str, int, float], Any] | None = None,
-) -> dict[str, pd.DataFrame]:
-    """Process-pool worker: fetch a SHARD of symbols over ONE node's dedicated socket.
+) -> tuple[bytes, list[str]]:
+    """Work-stealing multiprocess worker returning one in-memory Arrow IPC shard.
 
-    Module-level so it is picklable for `ProcessPoolExecutor`. Each worker process builds its own
-    `TdxDataFastAdapter` (own socket to its own node) and runs the FULL per-symbol pipeline —
-    network fetch + decode + `DataCleaner` + `DataValidator`. Because each symbol lives in one
-    process, the decode+clean+validate CPU work runs on that process's own core with NO GIL
-    contention — this is the whole point: `UniverseTdxPool` (threads) is GIL-capped at ~1.6x
-    because ~17ms/symbol of CPU (decode+clean+validate) cannot overlap across threads, but
-    separate PROCESSES each get their own interpreter + core, so both the network AND the CPU
-    parallelize. `client_factory` (a module-level, picklable callable) is threaded through so
-    tests can inject a fake client; production leaves it None to use the real `tdxdata` client.
+    Each worker rotates `node_tuples` by `worker_idx` so every worker binds its primary long-lived
+    socket to a DISTINCT node IP (avoiding same-IP concurrency throttles), keeps its fetched frames
+    in worker RAM, and emits a single Arrow IPC stream instead of pickling hundreds of tiny
+    DataFrames across IPC.
     """
-    _name, host, port = node_tuple
-    pool = HAConnectionPool(nodes=[ServerNode("worker", host, port, latency_ms=1.0)])
+    rotated = node_tuples[worker_idx:] + node_tuples[:worker_idx]
+    pool = HAConnectionPool(nodes=[ServerNode(nm, host, port, latency_ms=1.0) for nm, host, port in rotated])
     adapter = TdxDataFastAdapter(pool=pool, timeout_sec=timeout_sec, page_size=page_size, client_factory=client_factory)
-    out: dict[str, pd.DataFrame] = {}
-    for sym in symbols:
-        try:
-            df = adapter.fetch_daily_raw(sym, start_date, end_date, max_pages)
-            out[sym] = df if df is not None else pd.DataFrame()
-        except Exception:
-            out[sym] = pd.DataFrame()  # failed symbol -> empty frame, never raise across the pool
-    adapter.close()
-    return out
+    frames: list[pd.DataFrame] = []
+    failed: list[str] = []
+    try:
+        while True:
+            try:
+                chunk = work_q.get_nowait()
+            except queue.Empty:
+                break
+            for sym in chunk:
+                try:
+                    df = adapter.fetch_daily_raw(sym, start_date, end_date, max_pages)
+                    if df is not None and not df.empty:
+                        frames.append(df)
+                    else:
+                        failed.append(sym)
+                except Exception:
+                    failed.append(sym)
+            if done_q is not None:
+                done_q.put(len(chunk))
+    finally:
+        adapter.close()
+    return _encode_frames_to_arrow_ipc(frames), failed
 
 
 class ProcessUniversePool:
-    """Multiprocess universe puller — the GIL-free path to real multi-core throughput.
+    """Multiprocess work-stealing universe puller (GIL-free + Arrow IPC + cross-node failover).
 
-    `UniverseTdxPool` (threads) is correct and accuracy-safe, but the GIL serializes the
-    per-symbol decode+clean+validate (~17ms CPU), capping threaded speedup at ~1.6x no matter
-    how many IPs are used (Amdahl). On a multi-core machine (16C/32T) the fix is PROCESSES: shard
-    the universe across N worker processes, each owning ONE healthy node's socket and running the
-    full per-symbol pipeline on its own core. Network (I/O) AND CPU (decode+validate) both
-    parallelize, because there is no shared GIL across processes.
-
-    Sharding is contiguous (worker i takes symbols[i::N]); a failed symbol maps to an empty
-    DataFrame (never raises). Falls back to the threaded pool when `max_workers <= 1` or only one
-    node is alive (no parallelism to gain, and fork/pickle overhead would only slow it down).
+    Each worker process runs on its own core with NO shared GIL contention for decode+clean+validate,
+    binds its primary persistent socket to a DISTINCT healthy IP, steals micro-chunks from a shared
+    queue, and streams its shard back in memory via Arrow IPC. Falls back to `UniverseTdxPool`
+    when `max_workers <= 1` or <= 1 node is alive.
     """
 
     def __init__(
         self,
         adapter: TdxDataFastAdapter,
-        max_workers: int = 8,
+        max_workers: int = 12,
         timeout_sec: float = 3.0,
         page_size: int = 800,
     ) -> None:
@@ -716,6 +1061,87 @@ class ProcessUniversePool:
         healthy = [n for n in ordered if n.failures == 0 and n.latency_ms < 9999.0]
         return healthy[:want]
 
+    def fetch_universe_table(
+        self,
+        symbols: Sequence[str],
+        start_date: date,
+        end_date: date,
+        max_pages: int = 8,
+        progress: Callable[[int, int], None] | None = None,
+    ) -> tuple[pd.DataFrame, list[str]]:
+        """Pull daily history into ONE consolidated in-memory DataFrame + failed-symbol list."""
+        import os
+
+        canon_symbols = [to_canonical_symbol(s) for s in symbols]
+        if not canon_symbols:
+            return pd.DataFrame(columns=list(_CANON_BAR_COLS)), []
+        nodes = self._select_nodes(self._max_workers)
+        n = len(nodes)
+        if n <= 1 or len(canon_symbols) <= 1:
+            threaded = UniverseTdxPool(adapter=self._adapter, max_workers=max(1, n))
+            by_sym = threaded.fetch_universe_daily(canon_symbols, start_date, end_date, max_pages, progress)
+            parts = [df for df in by_sym.values() if df is not None and not df.empty]
+            failed = [s for s in canon_symbols if s not in by_sym or by_sym[s].empty]
+            combined = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=list(_CANON_BAR_COLS))
+            return combined, failed
+
+        n_procs = min(n, len(canon_symbols), max(1, os.cpu_count() or n))
+        node_tuples = [(nd.name, nd.host, nd.port) for nd in nodes]
+        total = len(canon_symbols)
+        chunk_size = 1 if total <= n_procs * 2 else max(1, min(20, total // (n_procs * 4)))
+        client_factory = self._adapter._client_factory
+
+        ipc_buffers: list[bytes] = []
+        failed_set: set[str] = set()
+        done_n = 0
+        with multiprocessing.Manager() as mgr:
+            work_q = mgr.Queue()
+            done_q = mgr.Queue() if progress is not None else None
+            for i in range(0, total, chunk_size):
+                work_q.put(canon_symbols[i : i + chunk_size])
+
+            with ProcessPoolExecutor(max_workers=n_procs) as ex:
+                futures = [
+                    ex.submit(
+                        _process_worker,
+                        idx,
+                        node_tuples,
+                        work_q,
+                        done_q,
+                        start_date,
+                        end_date,
+                        self._timeout,
+                        self._page_size,
+                        max_pages,
+                        client_factory,
+                    )
+                    for idx in range(n_procs)
+                ]
+                if done_q is not None and progress is not None:
+                    while not all(f.done() for f in futures):
+                        try:
+                            inc = done_q.get(timeout=0.05)
+                            done_n += inc
+                            progress(done_n, total)
+                        except queue.Empty:
+                            pass
+                    while True:
+                        try:
+                            done_n += done_q.get_nowait()
+                            progress(done_n, total)
+                        except queue.Empty:
+                            break
+                for fut in as_completed(futures):
+                    buf, shard_failed = fut.result()
+                    if buf:
+                        ipc_buffers.append(buf)
+                    failed_set.update(shard_failed)
+
+        combined = _decode_arrow_ipc_shards(ipc_buffers)
+        present_syms = set(combined["symbol"].unique()) if not combined.empty else set()
+        failed_list = [s for s in canon_symbols if s in failed_set or s not in present_syms]
+        return combined, failed_list
+
     def fetch_universe_daily(
         self,
         symbols: Sequence[str],
@@ -724,53 +1150,12 @@ class ProcessUniversePool:
         max_pages: int = 8,
         progress: Callable[[int, int], None] | None = None,
     ) -> dict[str, pd.DataFrame]:
-        import os
-
         canon_symbols = [to_canonical_symbol(s) for s in symbols]
-        nodes = self._select_nodes(self._max_workers)
-        n = len(nodes)
-        # No multi-core/multi-node parallelism to gain (0-1 healthy nodes, or a single symbol) —
-        # pull via the threaded pool (which itself degrades to inline at 1 node); forking+pickle
-        # overhead would only slow this case down.
-        if n <= 1 or len(canon_symbols) <= 1:
-            threaded = UniverseTdxPool(adapter=self._adapter, max_workers=max(1, n))
-            return threaded.fetch_universe_daily(canon_symbols, start_date, end_date, max_pages, progress)
-
-        # Contiguous shard: worker i handles symbols[i::n] over node i's dedicated socket.
-        shards: list[list[str]] = [canon_symbols[i::n] for i in range(n)]
-        node_tuples = [(nd.name, nd.host, nd.port) for nd in nodes]
-        total = len(canon_symbols)
-
+        combined, _failed = self.fetch_universe_table(canon_symbols, start_date, end_date, max_pages, progress)
         results: dict[str, pd.DataFrame] = {}
-        done = {"n": 0}
-        # Cap processes by CPU count too — no point spawning more workers than cores.
-        n_procs = min(n, len(canon_symbols), max(1, os.cpu_count() or n))
-        # Propagate the adapter's client_factory (a module-level picklable callable, or None) so
-        # each worker process builds the SAME kind of client — lets tests inject a fake client.
-        client_factory = self._adapter._client_factory
-        with ProcessPoolExecutor(max_workers=n_procs) as ex:
-            futures = {
-                ex.submit(
-                    _process_worker,
-                    node_tuples[i],
-                    shards[i],
-                    start_date,
-                    end_date,
-                    self._timeout,
-                    self._page_size,
-                    max_pages,
-                    client_factory,
-                ): len(shards[i])
-                for i in range(n)
-            }
-            for fut in as_completed(futures):
-                shard_res = fut.result()
-                for sym, df in shard_res.items():
-                    results[sym] = df
-                    done["n"] += 1
-                if progress is not None:
-                    progress(done["n"], total)
-        # Drain any symbol not returned (worker crashed mid-shard) -> empty frame.
+        if not combined.empty:
+            for sym, grp in combined.groupby("symbol", sort=False):
+                results[str(sym)] = grp.reset_index(drop=True)
         for sym in canon_symbols:
             if sym not in results:
                 results[sym] = pd.DataFrame()
