@@ -133,7 +133,14 @@ def fetch_quarterly_financials(
     for entry in entries:
         zip_path = download_gpcw_zip(entry, cache_dir, fetch=fetch)
         dat_path = extract_gpcw_dat(zip_path, staging_dir)
-        frames.append(parse_gpcw_dat(dat_path, parse=parse))
+        frame = parse_gpcw_dat(dat_path, parse=parse)
+        # `FinancialReader.to_data` carries the stock code as the INDEX. Promote it to a
+        # real `code` column BEFORE any concat: `pd.concat(..., ignore_index=True)` would
+        # otherwise discard it, leaving multi-period pulls with a meaningless RangeIndex and
+        # no way for `UniQuantImporter.build_table_a/b` to map rows back to symbols.
+        if frame.index.name == "code" and "code" not in frame.columns:
+            frame = frame.reset_index()
+        frames.append(frame)
     if len(frames) == 1:
         return frames[0]
     return pd.concat(frames, ignore_index=True)

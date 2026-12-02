@@ -153,6 +153,53 @@ def test_fetch_quarterly_financials_orchestration(tmp_path):
     assert "资产总计" in df.columns
 
 
+def test_multiperiod_concat_preserves_code_column(tmp_path):
+    """Multi-period pulls must keep the stock `code`, which `FinancialReader.to_data` returns as the INDEX.
+
+    Regression: `pd.concat(..., ignore_index=True)` used to discard the `code` index, leaving
+    multi-period frames with a RangeIndex and no code — so `UniQuantImporter.build_table_a/b`
+    could not map rows back to symbols. The fix promotes `code` to a column before concat.
+    """
+    cache_dir = tmp_path / "cache"
+    staging = tmp_path / "staging"
+
+    def _zip(filename: str) -> dict:
+        dat_name = filename.replace(".zip", ".dat")
+        build = cache_dir / "_build"
+        build.mkdir(parents=True, exist_ok=True)
+        dat_path = build / dat_name
+        dat_path.write_bytes(b"payload" + b"\0" * 20_000)
+        zp = cache_dir / filename
+        with zipfile.ZipFile(zp, "w", compression=zipfile.ZIP_STORED) as zf:
+            zf.write(dat_path, dat_name)
+        return {"filename": filename, "filesize": zp.stat().st_size, "hash": hashlib.md5(zp.read_bytes()).hexdigest()}
+
+    entries = [_zip("gpcw20260630.zip"), _zip(REAL)]
+
+    def _parse(path: str) -> pd.DataFrame:
+        # Mirror mootdx: code is the INDEX (not a column), one row per stock per period.
+        # ann_date (财报公告日期, YYMMDD) must be a valid date >= report_period for the importer.
+        if path.endswith("gpcw20260930.dat"):
+            period, ann = REPORT_DATE, 261024  # 2026-09-30 filed 2026-10-24
+        else:
+            period, ann = 20260630, 260815  # 2026-06-30 filed 2026-08-15
+        return pd.DataFrame(
+            [[1.0e8, 1.0e10, ann]],
+            index=pd.Index(["000001"], name="code"),
+            columns=["资产总计", "归属于母公司所有者的净利润", "财报公告日期"],
+        ).assign(report_date=period)
+
+    df = fetch_quarterly_financials(
+        cache_dir, staging, latest=2, index=entries, fetch=lambda d, fn: None, parse=_parse
+    )
+    assert len(df) == 2  # 2 periods x 1 stock
+    assert "code" in df.columns  # <-- the regression: code survived concat
+    assert set(df["code"]) == {"000001"}
+    # and it still flows into the importer without an explicit symbol
+    table_a = UniQuantImporter.build_table_a_pit_fundamentals(df)
+    assert set(table_a["symbol"]) == {"000001.SZ"}
+
+
 def test_fetched_frame_feeds_uniquant_table_a(tmp_path):
     """The downloaded wide frame must flow straight into UniQuantImporter (self-sufficient)."""
     cache_dir = tmp_path / "cache"
