@@ -81,6 +81,17 @@ def _parse_yyyymmdd_series(series: pd.Series) -> pd.Series:
             except ValueError:
                 out.append(None)
                 continue
+        if len(txt) == 6 and txt.isdigit():
+            # mootdx `财报公告日期` ships YYMMDD (e.g. 261024 = 2026-10-24).
+            # The century boundary is unambiguous for A-share filings (19xx/20xx).
+            yy = int(txt[:2])
+            year = 2000 + yy if yy <= 69 else 1900 + yy
+            try:
+                out.append(date(year, int(txt[2:4]), int(txt[4:6])))
+                continue
+            except ValueError:
+                out.append(None)
+                continue
         parsed = pd.to_datetime(txt, errors="coerce")
         out.append(None if pd.isna(parsed) else parsed.date())
     return pd.Series(out, index=series.index, dtype="object")

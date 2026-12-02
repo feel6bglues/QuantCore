@@ -48,7 +48,7 @@ class TestV291TdxDataAdaptersAndCoverage(unittest.TestCase):
             def connect(self):
                 return True
 
-            def get_bars(self, category, market, code, start, count):
+            def bars(self, category, code, start=0, count=100, market=None):
                 if start > 0:
                     return []
                 return [

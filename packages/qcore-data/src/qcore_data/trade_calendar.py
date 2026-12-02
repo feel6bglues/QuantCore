@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import date, timedelta
 from collections.abc import Iterable
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 # Official SSE/SZSE market holidays (2025-2026 core statutory closures; extensible via constructor)
@@ -27,13 +31,29 @@ _DEFAULT_HOLIDAYS_ISO = (
 
 
 class AShareTradeCalendar:
-    """Deterministic A-share trading calendar (satisfies TradeCalendarProtocol)."""
+    """Deterministic A-share trading calendar (satisfies TradeCalendarProtocol).
 
-    def __init__(self, extra_holidays: Iterable[date] = ()) -> None:
+    Two construction modes:
+    - Default: weekend rule + hardcoded recent (2025-2026) statutory holidays. Fine for
+      freshness/SLA gating on recent dates, but imprecise for historical backfills.
+    - ``trade_dates``: an authoritative trading-day set (e.g. AkShare Sina calendar or
+      ``trade_calendar.csv``). When provided it takes precedence and is exact across the
+      full covered history.
+    """
+
+    def __init__(
+        self,
+        extra_holidays: Iterable[date] = (),
+        *,
+        trade_dates: Iterable[date] | None = None,
+    ) -> None:
         self._holidays: set[date] = {date.fromisoformat(s) for s in _DEFAULT_HOLIDAYS_ISO}
         self._holidays.update(extra_holidays)
+        self._trade_dates: set[date] | None = {date.fromisoformat(d) if isinstance(d, str) else d for d in trade_dates} if trade_dates is not None else None
 
     def is_trading_day(self, d: date) -> bool:
+        if self._trade_dates is not None:
+            return d in self._trade_dates
         return d.weekday() < 5 and d not in self._holidays
 
     def next_trading_day(self, d: date) -> date:
@@ -50,3 +70,46 @@ class AShareTradeCalendar:
 
     def latest_trading_day(self, as_of: date) -> date:
         return as_of if self.is_trading_day(as_of) else self.prev_trading_day(as_of)
+
+
+def load_trade_calendar(
+    csv_path: str | Path | None = None,
+    *,
+    prefer_network: bool = True,
+) -> AShareTradeCalendar:
+    """Build an authoritative `AShareTradeCalendar` from AkShare (Sina) or a trade_calendar CSV.
+
+    Tries the AkShare Sina trade-date history first (full 1990->current+1Y, exact holidays),
+    then falls back to a local ``trade_calendar.csv`` (e.g. UniQuant ships one), and finally
+    to the default hardcoded-holiday calendar if neither is available.
+    """
+    import pandas as pd
+
+    def _to_days(series: pd.Series) -> set[date]:
+        return {d.date() if hasattr(d, "date") else d for d in pd.to_datetime(series)}
+
+    days: set[date] | None = None
+
+    if prefer_network:
+        try:
+            import akshare as ak
+
+            cal = ak.calendar_trade_date_hist_sina()
+            col = "trade_date" if "trade_date" in cal.columns else cal.columns[0]
+            days = _to_days(cal[col])
+            logger.info("trade calendar loaded from AkShare Sina: %d days", len(days))
+        except Exception as exc:  # network / akshare unavailable -> fall through
+            logger.debug("AkShare trade calendar unavailable: %s", exc)
+
+    if days is None and csv_path is not None:
+        p = Path(csv_path)
+        if p.exists():
+            df = pd.read_csv(p, encoding="utf-8-sig")
+            col = "trade_date" if "trade_date" in df.columns else df.columns[0]
+            days = _to_days(df[col])
+            logger.info("trade calendar loaded from CSV %s: %d days", p, len(days))
+
+    if days is None:
+        logger.warning("No authoritative trade calendar source; using hardcoded-holiday fallback.")
+        return AShareTradeCalendar()
+    return AShareTradeCalendar(trade_dates=days)

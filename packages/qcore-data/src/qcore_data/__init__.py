@@ -5,7 +5,7 @@ from .hot_lake import FreshnessSLAReport, FreshnessValidator, HotLakeManager
 from .pit_metadata import PITInterval, PITIntervalStore
 from .storage import LakeStorageManager
 from .tdxdata_adapter import HAConnectionPool, ServerNode, TdxDataFastAdapter
-from .trade_calendar import AShareTradeCalendar
+from .trade_calendar import AShareTradeCalendar, load_trade_calendar
 from .uniquant_importer import UniQuantImporter
 from .validator import DataValidator
 
@@ -15,6 +15,7 @@ __all__ = [
     "CorporateActionAdjuster",
     "LakeStorageManager",
     "AShareTradeCalendar",
+    "load_trade_calendar",
     "AkShareLiveAdapter",
     "TdxTcpAdapter",
     "DualSourceMarketAdapter",

@@ -46,6 +46,8 @@ def fetch_all_a_share_symbols() -> list[str]:
             out.append(f"{c}.SH")
         elif c.startswith(("000", "001", "002", "003", "300", "301")):
             out.append(f"{c}.SZ")
+        elif c.startswith(("43", "83", "87", "88", "920")):
+            out.append(f"{c}.BJ")
     return sorted(set(out))
 
 
@@ -55,6 +57,8 @@ def classify_tier(symbol: str, large_mid_set: set[str]) -> str:
         return "tier1_largemid"
     if canon.startswith(("688", "689")):
         return "tier3_star"
+    if canon.endswith(".BJ"):
+        return "tier4_beijing"
     return "tier2_smallmain"
 
 

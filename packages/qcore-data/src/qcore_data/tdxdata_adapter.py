@@ -24,7 +24,7 @@ from collections.abc import Callable
 
 import pandas as pd
 
-from qcore_contracts import to_canonical_symbol
+from qcore_contracts import market_code_int, to_canonical_symbol
 
 from .cleaner import DataCleaner
 from .validator import DataValidator
@@ -170,12 +170,14 @@ class TdxDataFastAdapter:
             return self._client_factory(host, port, self._timeout)
         from tdxdata.client import TdxClient
 
-        return TdxClient(host=host, port=port, timeout=self._timeout)
+        # Installed tdxdata's TdxClient.__init__(host, port) takes no `timeout`;
+        # socket-level timeouts are handled by fast_recv_tdx_frame at recv time.
+        return TdxClient(host=host, port=port)
 
     def fetch_daily_raw(self, symbol: str, start_date: date, end_date: date, max_pages: int = 8) -> pd.DataFrame:
         canon = to_canonical_symbol(symbol)
         code6, _, exch = canon.partition(".")
-        market = 1 if exch == "SH" else 0
+        market = market_code_int(canon)  # SZ=0, SH=1, BJ=2
         cat = FREQ_TO_CATEGORY["daily"]
 
         last_err: Exception | None = None
@@ -188,7 +190,9 @@ class TdxDataFastAdapter:
                 pages: list[list[dict[str, Any]]] = []
                 for page_idx in range(max_pages):
                     start_off = page_idx * self._page_size
-                    bars = client.get_bars(category=cat, market=market, code=code6, start=start_off, count=self._page_size)
+                    # Installed tdxdata exposes `bars(category, code, start, count, market)`
+                    # (positional category/code first); there is no `get_bars`.
+                    bars = client.bars(cat, code6, start=start_off, count=self._page_size, market=market)
                     if not bars:
                         break
                     pages.append(list(bars))
