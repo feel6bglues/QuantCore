@@ -16,6 +16,7 @@ from qcore_data.tdxdata_adapter import (
     HAConnectionPool,
     ServerNode,
     TdxDataFastAdapter,
+    UniverseTdxPool,
     assemble_reverse_pages,
     fast_recv_tdx_frame,
     parse_index_bar_tail,
@@ -205,6 +206,162 @@ class TestV291TdxDataAdaptersAndCoverage(unittest.TestCase):
         DualSourceMarketAdapter(primary=canon_adapter).fetch_daily_bars("000001", date(2026, 11, 1), date(2026, 12, 1))
         called_sym = canon_adapter.fetch_daily_raw.call_args[0][0]
         self.assertEqual(called_sym, "000001.SZ")
+
+    def test_universe_pool_matches_single_symbol_bar_for_bar(self):
+        """Universe work-stealing pull must yield IDENTICAL frames to the single-symbol path.
+
+        Both paths funnel through `TdxDataFastAdapter._fetch_symbol_history`, so the pool is a
+        pure throughput fan-out — it must not change a single bar. This locks the accuracy-first
+        guarantee: multi-node parallelism never trades off correctness.
+        """
+        bar_store = {
+            "600519": [
+                {"datetime": "2026-11-27 15:00", "open": 10.2, "high": 10.6, "low": 10.1, "close": 10.5, "vol": 1500, "amount": 1560000.0},
+                {"datetime": "2026-11-26 15:00", "open": 10.0, "high": 10.5, "low": 9.9, "close": 10.2, "vol": 1000, "amount": 1020000.0},
+            ],
+            "000001": [
+                {"datetime": "2026-11-27 15:00", "open": 12.0, "high": 12.3, "low": 11.9, "close": 12.1, "vol": 2000, "amount": 2400000.0},
+            ],
+            "300750": [
+                {"datetime": "2026-11-27 15:00", "open": 50.0, "high": 51.0, "low": 49.5, "close": 50.5, "vol": 800, "amount": 40000000.0},
+            ],
+        }
+
+        class _StoreClient:
+            def __init__(self, host: str, port: int, timeout: float) -> None:
+                self.host = host
+
+            def connect(self) -> bool:
+                return True
+
+            def bars(self, category, code, start=0, count=100, market=None):
+                if start > 0:
+                    return []
+                return [dict(r) for r in bar_store.get(code, [])]
+
+            def close(self) -> None:
+                pass
+
+        nodes = [
+            ServerNode("A", "10.0.0.1", 7709, latency_ms=5.0),
+            ServerNode("B", "10.0.0.2", 7709, latency_ms=6.0),
+            ServerNode("C", "10.0.0.3", 7709, latency_ms=7.0),
+        ]
+        pool = HAConnectionPool(nodes=nodes)
+        single_adapter = TdxDataFastAdapter(pool=pool, client_factory=_StoreClient)
+        pool_adapter = TdxDataFastAdapter(pool=pool, client_factory=_StoreClient)
+        universe = UniverseTdxPool(adapter=pool_adapter, max_workers=3)
+        syms = ["600519.SH", "000001.SZ", "300750.SZ"]
+        out = universe.fetch_universe_daily(syms, date(2026, 11, 1), date(2026, 12, 1))
+
+        self.assertEqual(set(out.keys()), set(syms))
+        for sym in syms:
+            self.assertFalse(out[sym].empty, f"{sym} should be served")
+            single = single_adapter.fetch_daily_raw(sym, date(2026, 11, 1), date(2026, 12, 1)).sort_values("date").reset_index(drop=True)
+            pooled = out[sym].sort_values("date").reset_index(drop=True)
+            pd.testing.assert_frame_equal(single, pooled)
+
+    def test_universe_pool_opens_one_dedicated_socket_per_node(self):
+        """Work-stealing pool must give each worker its OWN socket to a DISTINCT node.
+
+        A `threading.Barrier` in `connect()` forces all workers to open their sockets before any
+        pulls, making the sharding deterministic — proving the pool really fans out to N IPs
+        (the missed Wyckoff 精髓) instead of serializing on one connection.
+        """
+        import threading
+
+        created_hosts: list[str] = []
+        lock = threading.Lock()
+        barrier = threading.Barrier(3, timeout=5.0)  # 3 workers must all connect together
+
+        class _BarrierClient:
+            def __init__(self, host: str, port: int, timeout: float) -> None:
+                self.host = host
+
+            def connect(self) -> bool:
+                with lock:
+                    created_hosts.append(self.host)
+                barrier.wait()  # all 3 sockets open before any symbol is pulled
+                return True
+
+            def bars(self, category, code, start=0, count=100, market=None):
+                if start > 0:
+                    return []
+                return [{"datetime": "2026-11-27 15:00", "open": 10.0, "high": 10.5, "low": 9.9, "close": 10.2, "vol": 1000, "amount": 1020000.0}]
+
+            def close(self) -> None:
+                pass
+
+        nodes = [
+            ServerNode("A", "10.0.0.1", 7709, latency_ms=5.0),
+            ServerNode("B", "10.0.0.2", 7709, latency_ms=6.0),
+            ServerNode("C", "10.0.0.3", 7709, latency_ms=7.0),
+        ]
+        pool = HAConnectionPool(nodes=nodes)
+        adapter = TdxDataFastAdapter(pool=pool, client_factory=_BarrierClient)
+        universe = UniverseTdxPool(adapter=adapter, max_workers=3)
+        syms = ["600519.SH", "000001.SZ", "300750.SZ", "601318.SH", "000002.SZ"]
+        out = universe.fetch_universe_daily(syms, date(2026, 11, 1), date(2026, 12, 1))
+        self.assertEqual(len(out), len(syms))
+        self.assertEqual(set(out.keys()), set(syms))
+        # One dedicated socket per node -> 3 distinct hosts (true multi-IP fan-out).
+        self.assertEqual(len(set(created_hosts)), 3, f"expected one socket per node, got hosts={created_hosts}")
+
+    def test_universe_pool_requeues_transient_failure_and_gives_up_after_retries(self):
+        """A transiently-failing symbol is re-queued (served on retry); a persistently-failing one
+        is retried up to `max_retries` then mapped to an empty frame (never raises)."""
+        state = {"calls": 0}
+
+        class _FlakyThenGoodClient:
+            def __init__(self, host: str, port: int, timeout: float) -> None:
+                pass
+
+            def connect(self) -> bool:
+                return True
+
+            def bars(self, category, code, start=0, count=100, market=None):
+                if start > 0:
+                    return []
+                state["calls"] += 1
+                if state["calls"] == 1:
+                    raise ConnectionError("transient socket stall")
+                return [{"datetime": "2026-11-27 15:00", "open": 10.0, "high": 10.5, "low": 9.9, "close": 10.2, "vol": 1000, "amount": 1020000.0}]
+
+            def close(self) -> None:
+                pass
+
+        pool = HAConnectionPool(nodes=[ServerNode("A", "10.0.0.1", 7709, latency_ms=5.0)])
+        adapter = TdxDataFastAdapter(pool=pool, client_factory=_FlakyThenGoodClient)
+        universe = UniverseTdxPool(adapter=adapter, max_workers=1, max_retries=2)
+        out = universe.fetch_universe_daily(["600519.SH"], date(2026, 11, 1), date(2026, 12, 1))
+        self.assertFalse(out["600519.SH"].empty, "transient failure should be served on re-queue")
+        self.assertEqual(state["calls"], 2, "expected exactly one retry after the transient error")
+
+        # Persistently-failing symbol -> retried max_retries times, then empty frame, never raises.
+        state2 = {"calls": 0}
+
+        class _AlwaysFailClient:
+            def __init__(self, host: str, port: int, timeout: float) -> None:
+                pass
+
+            def connect(self) -> bool:
+                return True
+
+            def bars(self, category, code, start=0, count=100, market=None):
+                if start > 0:
+                    return []
+                state2["calls"] += 1
+                raise ConnectionError("dead node")
+
+            def close(self) -> None:
+                pass
+
+        pool2 = HAConnectionPool(nodes=[ServerNode("A", "10.0.0.1", 7709, latency_ms=5.0)])
+        adapter2 = TdxDataFastAdapter(pool=pool2, client_factory=_AlwaysFailClient)
+        universe2 = UniverseTdxPool(adapter=adapter2, max_workers=1, max_retries=2, circuit_break_errors=10)
+        out2 = universe2.fetch_universe_daily(["000001.SZ"], date(2026, 11, 1), date(2026, 12, 1))
+        self.assertTrue(out2["000001.SZ"].empty, "persistently-failing symbol -> empty frame")
+        self.assertEqual(state2["calls"], 3, "1 initial + 2 retries before giving up")
 
     def test_visual_renderer_and_harness_bridge_coverage(self):
         with tempfile.TemporaryDirectory() as tmp:

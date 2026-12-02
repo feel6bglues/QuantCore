@@ -14,7 +14,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
 import json
 from pathlib import Path
@@ -30,7 +29,12 @@ for pkg in ("qcore-contracts", "qcore-infra", "qcore-data"):
         sys.path.insert(0, p)
 
 from qcore_contracts import to_canonical_symbol  # noqa: E402
-from qcore_data import AkShareLiveAdapter, DualSourceMarketAdapter, HAConnectionPool, TdxDataFastAdapter  # noqa: E402
+from qcore_data import (  # noqa: E402
+    AkShareLiveAdapter,
+    HAConnectionPool,
+    TdxDataFastAdapter,
+    UniverseTdxPool,
+)
 from qcore_infra import atomic_write_json  # noqa: E402
 
 
@@ -107,34 +111,49 @@ def sync_universe(
 
     tdx_adapter = TdxDataFastAdapter(pool=pool, timeout_sec=3.0, page_size=800)
     ak_adapter = AkShareLiveAdapter()
-    adapter = DualSourceMarketAdapter(primary=tdx_adapter, fallback=ak_adapter)
+    # Multi-node work-stealing universe puller: shards symbols across N healthy nodes, one
+    # dedicated persistent socket per worker (the Wyckoff `FastTdxPool` architecture). Each
+    # worker owns its socket exclusively, so crossed responses are impossible (same accuracy
+    # guarantee as the single-socket lock) while N nodes pull in true parallel.
+    universe_pool = UniverseTdxPool(adapter=tdx_adapter, max_workers=workers)
 
     symbols = fetch_all_a_share_symbols()
     fetch_start = start_date if mode == "full" else (end_date - timedelta(days=15))
-    print(f"[Sync] mode={mode}, symbols={len(symbols)}, range={fetch_start}..{end_date}, workers={workers}", flush=True)
+    print(
+        f"[Sync] mode={mode}, symbols={len(symbols)}, range={fetch_start}..{end_date}, "
+        f"tdx-workers={min(workers, max(1, len(healthy_nodes)))} (healthy nodes)",
+        flush=True,
+    )
 
+    def _progress(done: int, total: int) -> None:
+        if done % 500 == 0 or done == total:
+            print(f"[Progress] {done}/{total} pulled via TDX", flush=True)
+
+    # Primary pull: N-node parallel TDX. Symbols that come back empty (TDX has no data / node
+    # exhausted retries) fall back to AkShare one-by-one below.
+    tdx_results = universe_pool.fetch_universe_daily(symbols, fetch_start, end_date, progress=_progress)
     results: dict[str, pd.DataFrame] = {}
     failed: list[str] = []
+    fallback_candidates: list[str] = []
+    for sym in symbols:
+        df = tdx_results.get(sym)
+        if df is not None and not df.empty:
+            results[sym] = df
+        else:
+            fallback_candidates.append(sym)
 
-    def _pull(sym: str) -> tuple[str, pd.DataFrame | None]:
+    # AkShare fallback for whatever TDX could not serve (single-threaded: HTTPS rate limits).
+    if fallback_candidates:
+        print(f"[Fallback] AkShare retrying {len(fallback_candidates)} symbols not served by TDX", flush=True)
+    for sym in fallback_candidates:
         try:
-            df = adapter.fetch_daily_bars(sym, fetch_start, end_date)
+            df = ak_adapter.fetch_daily_raw(sym, fetch_start, end_date)
             if df is not None and not df.empty:
-                return sym, df
+                results[sym] = df
+                continue
         except Exception:
             pass
-        return sym, None
-
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        futs = [ex.submit(_pull, s) for s in symbols]
-        for idx, fut in enumerate(as_completed(futs), 1):
-            sym, df = fut.result()
-            if df is not None:
-                results[sym] = df
-            else:
-                failed.append(sym)
-            if idx % 500 == 0 or idx == len(symbols):
-                print(f"[Progress] {idx}/{len(symbols)} ok={len(results)} fail={len(failed)}", flush=True)
+        failed.append(sym)
 
     # Partition into Tier 1 / Tier 2 / Tier 3 Parquet lakes with atomic merge
     large_mid_file = lake_dir / "tier1_largemid_symbols.json"

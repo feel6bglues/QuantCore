@@ -15,12 +15,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import date
 import logging
+import queue
 import socket
 import struct
 import threading
 import time
 from typing import Any
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import pandas as pd
 
@@ -378,9 +379,24 @@ class TdxDataFastAdapter:
             return []
         return parse_index_bars_response(raw[16:], cat)
 
-    def fetch_daily_raw(self, symbol: str, start_date: date, end_date: date, max_pages: int = 8) -> pd.DataFrame:
-        canon = to_canonical_symbol(symbol)
-        code6, _, exch = canon.partition(".")
+    def _fetch_symbol_history(
+        self,
+        client: Any,
+        canon: str,
+        start_date: date,
+        end_date: date,
+        max_pages: int,
+    ) -> pd.DataFrame:
+        """Fetch + decode full daily history for ONE symbol over an EXPLICIT client.
+
+        The caller owns `client` exclusively for the whole call, so no shared lock is needed
+        here. Both the single-symbol path (`fetch_daily_raw`, passing the shared lock-guarded
+        client) and the universe pool (`UniverseTdxPool`, passing a per-worker dedicated socket)
+        funnel through this ONE method, keeping pagination + index/stock decode + cleaning in a
+        single place. An empty frame means "success, no bars in range" (NOT a node failure);
+        only a raised exception signals a node error to the caller's failover/retry logic.
+        """
+        code6, _, _exch = canon.partition(".")
         market = market_code_int(canon)  # SZ=0, SH=1, BJ=2
         cat = FREQ_TO_CATEGORY["daily"]
         # Indices (000001.SH / 399001.SZ / ...) append a 4-byte up/down_count tail per bar;
@@ -388,57 +404,196 @@ class TdxDataFastAdapter:
         # Route index symbols through our index-safe raw decoder below.
         is_index = is_index_symbol(canon)
 
+        pages: list[list[dict[str, Any]]] = []
+        for page_idx in range(max_pages):
+            start_off = page_idx * self._page_size
+            if is_index:
+                bars = self._fetch_index_page(client, cat, code6, market, start_off)
+            else:
+                # Installed tdxdata exposes `bars(category, code, start, count, market)`
+                # (positional category/code first); there is no `get_bars`.
+                bars = client.bars(cat, code6, start=start_off, count=self._page_size, market=market)
+            if not bars:
+                break
+            pages.append(list(bars))
+            # Early stop once earliest bar is on or before start_date
+            first_dt = str(bars[0].get("datetime", bars[0].get("date", "")))[:10]
+            if first_dt and first_dt <= start_date.isoformat():
+                break
+            if len(bars) < self._page_size:
+                break
+        all_bars = assemble_reverse_pages(pages)
+        if not all_bars:
+            return pd.DataFrame()
+        df = pd.DataFrame(all_bars)
+        dt_col = "datetime" if "datetime" in df.columns else "date"
+        df["date"] = pd.to_datetime(df[dt_col].astype(str).str.slice(0, 10))
+        vol_col = "vol" if "vol" in df.columns else "volume"
+        # Daily bars in TDX are in hands (100 shares); convert strictly to shares
+        df["volume"] = pd.to_numeric(df[vol_col], errors="coerce") * 100.0
+        df["amount"] = pd.to_numeric(df["amount"], errors="coerce")
+        df["symbol"] = canon
+        df = df[["date", "open", "high", "low", "close", "volume", "amount", "symbol"]]
+        df = df[(df["date"] >= pd.Timestamp(start_date)) & (df["date"] <= pd.Timestamp(end_date))]
+        if df.empty:
+            return df
+        cleaned = self._cleaner.clean(df)
+        if not self._validator.validate(cleaned, require_adjusted=False):
+            raise ValueError(f"TdxDataFastAdapter validation failed for {canon}")
+        return cleaned
+
+    def fetch_daily_raw(self, symbol: str, start_date: date, end_date: date, max_pages: int = 8) -> pd.DataFrame:
+        canon = to_canonical_symbol(symbol)
         last_err: Exception | None = None
         # Exclusive lock held for the ENTIRE multi-page fetch: only one request/response
         # conversation is ever in flight on the shared socket, so crossed responses (the only
         # real accuracy threat on a non-thread-safe TDX client) are structurally impossible.
-        # The wire serializes anyway (measured 8-thread fan-out = 1.01x), so this costs ~nothing.
+        # This is the accuracy-first SINGLE-SOCKET path — ideal for a handful of symbols. For
+        # universe-scale pulls (thousands), use `UniverseTdxPool` which shards across N nodes
+        # (one dedicated socket per worker) to get real multi-connection parallelism.
         with self._client_lock:
             for node in self._pool.get_ordered_nodes():
                 try:
                     # Reuse the shared persistent socket for this node (handshake amortized to
                     # ~zero across symbols); on failure drop it so the next node reconnects fresh.
                     client = self._connect_node(node)
-                    pages: list[list[dict[str, Any]]] = []
-                    for page_idx in range(max_pages):
-                        start_off = page_idx * self._page_size
-                        if is_index:
-                            bars = self._fetch_index_page(client, cat, code6, market, start_off)
-                        else:
-                            # Installed tdxdata exposes `bars(category, code, start, count, market)`
-                            # (positional category/code first); there is no `get_bars`.
-                            bars = client.bars(cat, code6, start=start_off, count=self._page_size, market=market)
-                        if not bars:
-                            break
-                        pages.append(list(bars))
-                        # Early stop once earliest bar is on or before start_date
-                        first_dt = str(bars[0].get("datetime", bars[0].get("date", "")))[:10]
-                        if first_dt and first_dt <= start_date.isoformat():
-                            break
-                        if len(bars) < self._page_size:
-                            break
-                    all_bars = assemble_reverse_pages(pages)
-                    if not all_bars:
-                        return pd.DataFrame()
-                    df = pd.DataFrame(all_bars)
-                    dt_col = "datetime" if "datetime" in df.columns else "date"
-                    df["date"] = pd.to_datetime(df[dt_col].astype(str).str.slice(0, 10))
-                    vol_col = "vol" if "vol" in df.columns else "volume"
-                    # Daily bars in TDX are in hands (100 shares); convert strictly to shares
-                    df["volume"] = pd.to_numeric(df[vol_col], errors="coerce") * 100.0
-                    df["amount"] = pd.to_numeric(df["amount"], errors="coerce")
-                    df["symbol"] = canon
-                    df = df[["date", "open", "high", "low", "close", "volume", "amount", "symbol"]]
-                    df = df[(df["date"] >= pd.Timestamp(start_date)) & (df["date"] <= pd.Timestamp(end_date))]
-                    if df.empty:
-                        return df
-                    cleaned = self._cleaner.clean(df)
-                    if not self._validator.validate(cleaned, require_adjusted=False):
-                        raise ValueError(f"TdxDataFastAdapter validation failed for {canon}")
-                    return cleaned
+                    return self._fetch_symbol_history(client, canon, start_date, end_date, max_pages)
                 except Exception as exc:
                     last_err = exc
                     self._pool.mark_failure(node.host, node.port)
                     # Drop the possibly-poisoned shared socket so the next node reconnects fresh.
                     self._drop_client()
         raise ConnectionError(f"TdxDataFastAdapter failed on all pool nodes for {canon}: {last_err}")
+
+
+class UniverseTdxPool:
+    """Multi-node work-stealing universe puller (the Wyckoff `FastTdxPool` architecture).
+
+    `TdxDataFastAdapter.fetch_daily_raw` is accuracy-perfect but caps throughput at ONE
+    connection (exclusive per-fetch lock) — right for a handful of symbols, but a full
+    5,200-stock universe pull then serializes on a single wire. The reference Wyckoff puller
+    breaks that ceiling by giving each worker its OWN persistent socket to a DIFFERENT healthy
+    node and sharding symbols across them via a shared work-stealing queue, so N nodes pull in
+    parallel (measured on Wyckoff: 8 IPs pull the whole A-share daily universe in <50s).
+
+    Design (mirrors `fast_tdx_pool.py`):
+    - Pick the top-N lowest-latency HEALTHY nodes from the adapter's pool (N = worker count).
+    - One worker per node, each owning ONE long-lived socket (a second connection to the same
+      IP triggers server rate-limiting + GIL contention, so exactly one connection per node).
+    - Shared `queue.Queue` of `(symbol, attempt)`; workers `get_nowait()` — work-stealing so a
+      single slow/loaded node cannot strand the tail of the universe on itself.
+    - Accuracy is preserved because each worker's socket is EXCLUSIVE to that worker for a whole
+      multi-page fetch — no two threads ever share a socket, so crossed responses are impossible
+      (the same guarantee the single-socket lock gives, achieved here by socket-ownership instead).
+    - Circuit-break: N consecutive network errors -> stop pulling from that poisoned socket;
+      failed symbols are re-queued (up to `max_retries`) so a healthy node picks them up.
+    """
+
+    def __init__(
+        self,
+        adapter: TdxDataFastAdapter,
+        max_workers: int = 8,
+        max_retries: int = 2,
+        circuit_break_errors: int = 3,
+    ) -> None:
+        self._adapter = adapter
+        self._max_workers = int(max_workers)
+        self._max_retries = int(max_retries)
+        self._circuit_break = int(circuit_break_errors)
+
+    def _select_nodes(self, want: int) -> list[ServerNode]:
+        """Top-`want` HEALTHY nodes (failures==0, probed latency) from the adapter's pool."""
+        ordered = self._adapter._pool.get_ordered_nodes()
+        healthy = [n for n in ordered if n.failures == 0 and n.latency_ms < 9999.0]
+        return healthy[:want]
+
+    def _build_worker_client(self, node: ServerNode) -> Any:
+        """Open a dedicated persistent socket for ONE worker to `node` (fast-handshake)."""
+        client = self._adapter._create_client(node.host, node.port)
+        if hasattr(client, "connect"):
+            client.connect()
+        return client
+
+    def fetch_universe_daily(
+        self,
+        symbols: Sequence[str],
+        start_date: date,
+        end_date: date,
+        max_pages: int = 8,
+        progress: Callable[[int, int], None] | None = None,
+    ) -> dict[str, pd.DataFrame]:
+        """Pull daily history for MANY symbols across N nodes in parallel (work-stealing).
+
+        Returns a dict keyed by canonical symbol; a symbol that ultimately fails on every
+        attempt maps to an EMPTY DataFrame (never raises), so the caller can keep going and
+        count it failed. With 1 healthy node this degrades gracefully to a single connection
+        (same throughput as the single-socket path); with N healthy nodes it scales ~N×.
+        """
+        canon_symbols = [to_canonical_symbol(s) for s in symbols]
+        nodes = self._select_nodes(self._max_workers)
+        if not nodes:
+            raise ConnectionError("UniverseTdxPool: no healthy TDX nodes available")
+
+        work_q: queue.Queue = queue.Queue()
+        for sym in canon_symbols:
+            work_q.put((sym, 0))
+        results: dict[str, pd.DataFrame] = {}
+        results_lock = threading.Lock()
+        total = len(canon_symbols)
+        completed = {"n": 0}
+
+        def _tick() -> None:
+            if progress is not None:
+                with results_lock:
+                    done = completed["n"]
+            else:
+                return
+            progress(done, total)
+
+        def worker(node: ServerNode) -> None:
+            try:
+                client = self._build_worker_client(node)
+            except Exception:
+                # Cannot even connect to this node -> mark it and let the others (work-stealing)
+                # drain the whole queue; this worker contributes nothing.
+                self._adapter._pool.mark_failure(node.host, node.port)
+                return
+            consecutive_errors = 0
+            try:
+                while True:
+                    try:
+                        sym, attempt = work_q.get_nowait()
+                    except queue.Empty:
+                        return
+                    try:
+                        df = self._adapter._fetch_symbol_history(client, sym, start_date, end_date, max_pages)
+                        with results_lock:
+                            results[sym] = df
+                            completed["n"] += 1
+                        consecutive_errors = 0  # a clean fetch resets the breaker
+                        _tick()
+                    except Exception:
+                        consecutive_errors += 1
+                        if attempt < self._max_retries:
+                            work_q.put((sym, attempt + 1))  # re-queue for another (healthy) node
+                        else:
+                            with results_lock:
+                                results[sym] = pd.DataFrame()  # give up -> empty frame
+                                completed["n"] += 1
+                            _tick()
+                        if consecutive_errors >= self._circuit_break:
+                            # Poisoned socket -> abandon it. Already re-queued/gave-up this symbol;
+                            # remaining queue items are picked up by other workers (or drained below).
+                            return
+            finally:
+                self._adapter._close_quietly(client)
+
+        with ThreadPoolExecutor(max_workers=len(nodes)) as ex:
+            futures = [ex.submit(worker, node) for node in nodes]
+            for fut in as_completed(futures):
+                fut.result()  # surface any unexpected worker crash
+        # Drain any symbols stranded when every worker circuit-broke before reaching them.
+        for sym in canon_symbols:
+            if sym not in results:
+                results[sym] = pd.DataFrame()
+        return results
