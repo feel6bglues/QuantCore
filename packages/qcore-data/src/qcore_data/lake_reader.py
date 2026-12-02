@@ -163,3 +163,22 @@ class MarketLakeReader:
         if bars.empty:
             return pd.DataFrame()
         return bars.pivot(index="date", columns="symbol", values="close").sort_index()
+
+    def _load_filtered_financial_table(self, filename: str, symbols: Sequence[str] | None = None) -> pd.DataFrame:
+        path = self.lake_dir / filename
+        if not path.exists():
+            raise DataStorageError(f"Financial table missing in {self.lake_dir}: {filename}")
+        wanted = [to_canonical_symbol(s, asset_type="stock") for s in symbols] if symbols else None
+        filters = [("symbol", "in", sorted(set(wanted)))] if wanted else None
+        tbl = pq.read_table(path, filters=filters)
+        if tbl.num_rows == 0:
+            return pd.DataFrame(columns=tbl.column_names)
+        return tbl.to_pandas()
+
+    def load_pit_fundamentals(self, symbols: Sequence[str] | None = None) -> pd.DataFrame:
+        """Load Table A (`pit_fundamentals.parquet`) for `PITFinancialBridge` / PE / PB / Z_CNMM."""
+        return self._load_filtered_financial_table("pit_fundamentals.parquet", symbols=symbols)
+
+    def load_pit_cnmm_qar(self, symbols: Sequence[str] | None = None) -> pd.DataFrame:
+        """Load Table B (`pit_cnmm_qar.parquet`) for `build_pit_cnmm_qar_panel`."""
+        return self._load_filtered_financial_table("pit_cnmm_qar.parquet", symbols=symbols)

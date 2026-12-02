@@ -6,6 +6,12 @@ from .lake_reader import MarketLakeReader
 from .mootdx_financial import fetch_quarterly_financials
 from .pit_metadata import PITInterval, PITIntervalStore
 from .storage import LakeStorageManager
+from .tdx_day_reader import (
+    infer_symbol_from_day_path,
+    parse_tdx_day_bytes,
+    parse_tdx_day_file,
+    scan_tdx_day_stocks,
+)
 from .tdxdata_adapter import (
     DEFAULT_CONNECT_CFG_PATHS,
     HAConnectionPool,
@@ -50,4 +56,8 @@ __all__ = [
     "parse_batch_quotes_response",
     "UniQuantImporter",
     "fetch_quarterly_financials",
+    "parse_tdx_day_bytes",
+    "parse_tdx_day_file",
+    "infer_symbol_from_day_path",
+    "scan_tdx_day_stocks",
 ]

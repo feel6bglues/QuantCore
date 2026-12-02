@@ -298,13 +298,20 @@ class UniQuantImporter:
         df = raw_fin_df.copy()
         if "symbol" not in df.columns:
             if symbol is not None:
-                df["symbol"] = to_canonical_symbol(symbol)
+                df["symbol"] = to_canonical_symbol(symbol, asset_type="stock")
             elif "code" in df.columns:
-                df["symbol"] = df["code"].astype(str).map(to_canonical_symbol)
+                df["symbol"] = df["code"].astype(str).map(lambda c: to_canonical_symbol(c, asset_type="stock"))
             else:
                 raise DataContractError("Financial frame requires 'symbol', 'code', or explicit `symbol` argument.")
         else:
-            df["symbol"] = df["symbol"].astype(str).map(to_canonical_symbol)
+            df["symbol"] = df["symbol"].astype(str).map(lambda c: to_canonical_symbol(c, asset_type="stock"))
+
+        # In TDX gpcw*.dat, `其中：营业收入` is YTD cumulative (matching YTD net profit / OCF),
+        # whereas the first `营业收入` column (col 230) is already single-quarter. Prefer YTD
+        # `其中：营业收入` when `is_ytd_cumulative=True` so ytd_to_single_quarter never subtracts
+        # YTD Q2 from single-quarter Q3.
+        if is_ytd_cumulative and "其中：营业收入" in df.columns and "revenue_q" not in df.columns:
+            df["revenue_q"] = df["其中：营业收入"]
 
         ren = {src: dst for src, dst in TABLE_A_CHINESE_MAP.items() if src in df.columns and dst not in df.columns}
         df = df.rename(columns=ren)
@@ -384,13 +391,13 @@ class UniQuantImporter:
         df = raw_fin_df.copy()
         if "symbol" not in df.columns:
             if symbol is not None:
-                df["symbol"] = to_canonical_symbol(symbol)
+                df["symbol"] = to_canonical_symbol(symbol, asset_type="stock")
             elif "code" in df.columns:
-                df["symbol"] = df["code"].astype(str).map(to_canonical_symbol)
+                df["symbol"] = df["code"].astype(str).map(lambda c: to_canonical_symbol(c, asset_type="stock"))
             else:
                 raise DataContractError("Financial frame requires 'symbol', 'code', or explicit `symbol` argument.")
         else:
-            df["symbol"] = df["symbol"].astype(str).map(to_canonical_symbol)
+            df["symbol"] = df["symbol"].astype(str).map(lambda c: to_canonical_symbol(c, asset_type="stock"))
 
         ren = {src: dst for src, dst in TABLE_B_CHINESE_MAP.items() if src in df.columns and dst not in df.columns}
         df = df.rename(columns=ren)

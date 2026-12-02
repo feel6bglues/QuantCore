@@ -28,7 +28,11 @@ from qcore_data import (
     TdxTcpAdapter,
     UniQuantImporter,
     UniverseTdxPool,
+    infer_symbol_from_day_path,
     load_trade_calendar,
+    parse_tdx_day_bytes,
+    parse_tdx_day_file,
+    scan_tdx_day_stocks,
 )
 from qcore_data.tdxdata_adapter import (
     fast_recv_tdx_frame,
@@ -264,6 +268,98 @@ class TestQcoreDataCompletion(unittest.TestCase):
             cal2 = load_trade_calendar(csv_path=cal_csv, prefer_network=False)
             self.assertTrue(cal1.is_trading_day(date(2026, 11, 27)))
             self.assertTrue(cal2.is_trading_day(date(2026, 11, 27)))
+
+    def test_financial_ytd_revenue_override_and_lake_reader(self) -> None:
+        # Simulate mootdx deduplicated frame where '营业收入' is already single-quarter
+        # while '其中：营业收入', net profit and OCF are YTD cumulative.
+        raw_df = pd.DataFrame(
+            [
+                {
+                    "code": "600519",
+                    "report_date": "20260331",
+                    "财报公告日期": 20260429,
+                    "营业收入": 539.0,
+                    "其中：营业收入": 539.0,
+                    "归属于母公司所有者的净利润": 270.0,
+                    "经营活动产生的现金流量净额": 180.0,
+                    "净资产收益率": 0.10,
+                },
+                {
+                    "code": "600519",
+                    "report_date": "20260630",
+                    "财报公告日期": 20260820,
+                    "营业收入": 368.0,
+                    "其中：营业收入": 907.0,
+                    "归属于母公司所有者的净利润": 460.0,
+                    "经营活动产生的现金流量净额": 420.0,
+                    "净资产收益率": 0.18,
+                },
+                {
+                    "code": "600519",
+                    "report_date": "20260930",
+                    "财报公告日期": 20261031,
+                    "营业收入": 403.0,
+                    "其中：营业收入": 1310.0,
+                    "归属于母公司所有者的净利润": 645.0,
+                    "经营活动产生的现金流量净额": 841.0,
+                    "净资产收益率": 0.26,
+                },
+            ]
+        )
+        imp = UniQuantImporter()
+        tbl_a = imp.build_table_a_pit_fundamentals(raw_df, is_ytd_cumulative=True)
+        self.assertEqual(list(tbl_a["revenue_q"]), [539.0, 368.0, 403.0])
+        self.assertEqual(list(tbl_a["net_profit_q"]), [270.0, 190.0, 185.0])
+        self.assertEqual(list(tbl_a["symbol"].unique()), ["600519.SH"])
+
+        tbl_b = imp.build_table_b_cnmm_qar(raw_df)
+        self.assertEqual(list(tbl_b["symbol"].unique()), ["600519.SH"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lake = Path(tmp)
+            tbl_a.to_parquet(lake / "pit_fundamentals.parquet", index=False)
+            tbl_b.to_parquet(lake / "pit_cnmm_qar.parquet", index=False)
+            reader = MarketLakeReader(lake)
+            loaded_a = reader.load_pit_fundamentals(["600519.SH"])
+            loaded_b = reader.load_pit_cnmm_qar(["600519.SH"])
+            self.assertEqual(len(loaded_a), 3)
+            self.assertEqual(len(loaded_b), 3)
+            self.assertTrue(reader.load_pit_fundamentals(["000001.SZ"]).empty)
+
+            (lake / "pit_fundamentals.parquet").unlink()
+            with self.assertRaises(DataStorageError):
+                reader.load_pit_fundamentals()
+
+    def test_tdx_day_reader_and_literal_backslash_filenames(self) -> None:
+        rec1 = struct.pack("<IIIIIfII", 20200106, 26, 28, 25, 27, 16002804.0, 58571757, 0)
+        rec2 = struct.pack("<IIIIIfII", 19890101, 10, 10, 10, 10, 100.0, 10, 0)  # pre-1990 filtered
+        df = parse_tdx_day_bytes(rec1 + rec2 + b"\x00\x01", symbol="000018.SZ")
+        self.assertEqual(len(df), 1)
+        self.assertAlmostEqual(float(df["close"].iloc[0]), 0.27)
+        self.assertEqual(float(df["volume"].iloc[0]), 58571757.0)
+        self.assertEqual(str(df["symbol"].iloc[0]), "000018.SZ")
+        self.assertTrue(parse_tdx_day_bytes(b"\x00\x01").empty)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            p_stock = d / r"sz\lday\sz000018.day"
+            p_bj = d / r"bj\lday\bj920305.day"
+            p_idx = d / r"sh\lday\sh000001.day"
+            p_stock.write_bytes(rec1)
+            p_bj.write_bytes(rec1)
+            p_idx.write_bytes(rec1)
+
+            self.assertEqual(infer_symbol_from_day_path(p_stock), "000018.SZ")
+            self.assertEqual(infer_symbol_from_day_path(p_bj), "920305.BJ")
+            self.assertIsNone(infer_symbol_from_day_path(p_idx, stocks_only=True))
+            self.assertEqual(infer_symbol_from_day_path(p_idx, stocks_only=False), "000001.SH")
+
+            scanned = scan_tdx_day_stocks(d)
+            self.assertEqual(set(scanned.keys()), {"000018.SZ", "920305.BJ"})
+            parsed = parse_tdx_day_file(scanned["000018.SZ"], symbol="000018.SZ")
+            self.assertEqual(len(parsed), 1)
+            with self.assertRaises(DataContractError):
+                parse_tdx_day_file(d / "missing.day")
 
 
 if __name__ == "__main__":

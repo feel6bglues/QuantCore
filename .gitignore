@@ -13,4 +13,7 @@ build/
 *.db
 *.db-wal
 *.db-shm
+*.zip
 data_lake/
+fin/
+day/
