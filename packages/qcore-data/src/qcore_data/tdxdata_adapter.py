@@ -246,6 +246,12 @@ def parse_index_bars_response(body: bytes, category: int) -> list[dict[str, Any]
         out.append(
             {
                 "datetime": dt_str,
+                # NOTE: round to 3dp (not 2). Index prices are float32 on the wire (~7 sig
+                # digits), so at 5-digit magnitudes (11520.59) the source itself carries
+                # ~0.001-0.04 of representation fuzz regardless of display rounding — rounding
+                # to 2dp here does NOT improve agreement with a reference decode and breaks
+                # sub-cent synthetic test values. The delta-accumulator uses raw ints, so
+                # prices are internally consistent; only the final display digit can differ.
                 "open": round(o, 3),
                 "close": round(c, 3),
                 "high": round(h, 3),
