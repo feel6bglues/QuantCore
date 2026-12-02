@@ -2,6 +2,7 @@ from .adapters import AkShareLiveAdapter, DualSourceMarketAdapter, TdxTcpAdapter
 from .adjuster import CorporateActionAdjuster
 from .cleaner import DataCleaner
 from .hot_lake import FreshnessSLAReport, FreshnessValidator, HotLakeManager
+from .mootdx_financial import fetch_quarterly_financials
 from .pit_metadata import PITInterval, PITIntervalStore
 from .storage import LakeStorageManager
 from .tdxdata_adapter import HAConnectionPool, ServerNode, TdxDataFastAdapter
@@ -28,4 +29,5 @@ __all__ = [
     "ServerNode",
     "TdxDataFastAdapter",
     "UniQuantImporter",
+    "fetch_quarterly_financials",
 ]
