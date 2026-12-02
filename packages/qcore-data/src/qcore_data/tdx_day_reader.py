@@ -87,20 +87,24 @@ def parse_tdx_day_file(path: Path, symbol: str | None = None) -> pd.DataFrame:
     return parse_tdx_day_bytes(path.read_bytes(), symbol=symbol)
 
 
+def canonical_a_share_symbol(exch: str, code: str, *, stocks_only: bool = True) -> str | None:
+    """Validate exchange + 6-digit code and return canonical symbol or None."""
+    exch_u = exch.upper()
+    if exch_u not in _A_SHARE_PREFIXES or len(code) != 6 or not code.isdigit():
+        return None
+    if stocks_only:
+        if not code.startswith(_A_SHARE_PREFIXES[exch_u]):
+            return None
+        return to_canonical_symbol(f"{code}.{exch_u}", asset_type="stock")
+    return f"{code}.{exch_u}"
+
+
 def infer_symbol_from_day_path(path: Path, *, stocks_only: bool = True) -> str | None:
     """Infer canonical symbol from a `.day` path (supports literal backslash archive filenames)."""
     stem = path.name.replace("\\", "/").split("/")[-1].rsplit(".", 1)[0].lower()
     if len(stem) != 8:
         return None
-    exch = stem[:2].upper()
-    code = stem[2:]
-    if exch not in _A_SHARE_PREFIXES or not code.isdigit():
-        return None
-    if stocks_only:
-        if not code.startswith(_A_SHARE_PREFIXES[exch]):
-            return None
-        return to_canonical_symbol(f"{code}.{exch}", asset_type="stock")
-    return f"{code}.{exch}"
+    return canonical_a_share_symbol(stem[:2], stem[2:], stocks_only=stocks_only)
 
 
 def scan_tdx_day_stocks(day_dir: Path) -> dict[str, Path]:

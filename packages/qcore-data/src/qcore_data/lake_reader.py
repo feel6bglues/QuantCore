@@ -164,13 +164,25 @@ class MarketLakeReader:
             return pd.DataFrame()
         return bars.pivot(index="date", columns="symbol", values="close").sort_index()
 
-    def _load_filtered_financial_table(self, filename: str, symbols: Sequence[str] | None = None) -> pd.DataFrame:
+    def _load_filtered_financial_table(
+        self,
+        filename: str,
+        symbols: Sequence[str] | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> pd.DataFrame:
         path = self.lake_dir / filename
         if not path.exists():
             raise DataStorageError(f"Financial table missing in {self.lake_dir}: {filename}")
-        wanted = [to_canonical_symbol(s, asset_type="stock") for s in symbols] if symbols else None
-        filters = [("symbol", "in", sorted(set(wanted)))] if wanted else None
-        tbl = pq.read_table(path, filters=filters)
+        filters: list[tuple[str, str, object]] = []
+        if symbols:
+            wanted = sorted({to_canonical_symbol(s, asset_type="stock") for s in symbols})
+            filters.append(("symbol", "in", wanted))
+        if start_date is not None:
+            filters.append(("date", ">=", pd.Timestamp(start_date)))
+        if end_date is not None:
+            filters.append(("date", "<=", pd.Timestamp(end_date)))
+        tbl = pq.read_table(path, filters=filters or None)
         if tbl.num_rows == 0:
             return pd.DataFrame(columns=tbl.column_names)
         return tbl.to_pandas()
@@ -182,3 +194,17 @@ class MarketLakeReader:
     def load_pit_cnmm_qar(self, symbols: Sequence[str] | None = None) -> pd.DataFrame:
         """Load Table B (`pit_cnmm_qar.parquet`) for `build_pit_cnmm_qar_panel`."""
         return self._load_filtered_financial_table("pit_cnmm_qar.parquet", symbols=symbols)
+
+    def load_pit_chip_margin(
+        self,
+        symbols: Sequence[str] | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> pd.DataFrame:
+        """Load TDX chip/margin/Northbound/market-cap series (`pit_chip_margin.parquet`)."""
+        return self._load_filtered_financial_table(
+            "pit_chip_margin.parquet",
+            symbols=symbols,
+            start_date=start_date,
+            end_date=end_date,
+        )

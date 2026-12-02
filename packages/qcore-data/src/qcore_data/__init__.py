@@ -12,6 +12,13 @@ from .tdx_day_reader import (
     parse_tdx_day_file,
     scan_tdx_day_stocks,
 )
+from .tdx_gpsj_reader import (
+    build_pit_chip_margin_frame,
+    infer_symbol_from_gpsj_path,
+    parse_gpsj_dat_bytes,
+    parse_gpsj_dat_file,
+    scan_gpsj_stocks,
+)
 from .tdxdata_adapter import (
     DEFAULT_CONNECT_CFG_PATHS,
     HAConnectionPool,
@@ -60,4 +67,9 @@ __all__ = [
     "parse_tdx_day_file",
     "infer_symbol_from_day_path",
     "scan_tdx_day_stocks",
+    "build_pit_chip_margin_frame",
+    "parse_gpsj_dat_bytes",
+    "parse_gpsj_dat_file",
+    "infer_symbol_from_gpsj_path",
+    "scan_gpsj_stocks",
 ]

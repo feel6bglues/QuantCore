@@ -28,10 +28,14 @@ from qcore_data import (
     TdxTcpAdapter,
     UniQuantImporter,
     UniverseTdxPool,
+    build_pit_chip_margin_frame,
     infer_symbol_from_day_path,
+    infer_symbol_from_gpsj_path,
     load_trade_calendar,
+    parse_gpsj_dat_bytes,
     parse_tdx_day_bytes,
     parse_tdx_day_file,
+    scan_gpsj_stocks,
     scan_tdx_day_stocks,
 )
 from qcore_data.tdxdata_adapter import (
@@ -360,6 +364,51 @@ class TestQcoreDataCompletion(unittest.TestCase):
             self.assertEqual(len(parsed), 1)
             with self.assertRaises(DataContractError):
                 parse_tdx_day_file(d / "missing.day")
+
+    def test_tdx_gpsj_chip_margin_builder_and_reader(self) -> None:
+        r_sh = b"".join(
+            [
+                struct.pack("<BIff", 1, 20260930, 278364.0, 0.0),
+                struct.pack("<BIff", 3, 20261201, 1445123.25, 227450.0),
+                struct.pack("<BIff", 11, 20261201, 41616.27, 37448.33),
+                struct.pack("<BIff", 13, 20261201, 4167.93, 4200.0),
+                struct.pack("<BIff", 6, 20260930, 55263680.0, 0.0),
+                struct.pack("<BIff", 16, 20261201, 185144592.0, 0.0),
+                struct.pack("<BIff", 16, 20260230, 999.0, 0.0),  # invalid calendar date guarded
+            ]
+        )
+        parsed = parse_gpsj_dat_bytes(r_sh + b"\x00\x01", symbol="600519.SH")
+        self.assertEqual(len(parsed), 2)
+        self.assertAlmostEqual(float(parsed.loc[parsed["date"] == pd.Timestamp("2026-09-30"), "shareholder_count"].iloc[0]), 278364.0)
+        self.assertAlmostEqual(float(parsed.loc[parsed["date"] == pd.Timestamp("2026-12-01"), "fin_net_buy_wan"].iloc[0]), 4167.93, places=1)
+        self.assertTrue(parse_gpsj_dat_bytes(b"\x01\x02").empty)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gdir = Path(tmp) / "gpsj"
+            lake = Path(tmp) / "lake"
+            gdir.mkdir()
+            lake.mkdir()
+            (gdir / "gpsh600519.dat").write_bytes(r_sh)
+            (gdir / "gpbj430017.dat").write_bytes(struct.pack("<BIff", 1, 20260930, 1234.0, 0.0))
+            (gdir / "gpsh501000.dat").write_bytes(r_sh)  # fund ignored
+
+            self.assertEqual(infer_symbol_from_gpsj_path(gdir / "gpsh600519.dat"), "600519.SH")
+            self.assertIsNone(infer_symbol_from_gpsj_path(gdir / "gpsh501000.dat"))
+            self.assertEqual(set(scan_gpsj_stocks(gdir).keys()), {"430017.BJ", "600519.SH"})
+
+            full = build_pit_chip_margin_frame(gdir, max_workers=2)
+            self.assertEqual(len(full), 3)
+            full.to_parquet(lake / "pit_chip_margin.parquet", index=False)
+
+            reader = MarketLakeReader(lake)
+            sub = reader.load_pit_chip_margin(
+                symbols=["600519.SH"],
+                start_date=date(2026, 10, 1),
+                end_date=date(2026, 12, 31),
+            )
+            self.assertEqual(len(sub), 1)
+            self.assertEqual(str(sub["symbol"].iloc[0]), "600519.SH")
+            self.assertAlmostEqual(float(sub["fin_balance_wan"].iloc[0]), 1445123.25)
 
 
 if __name__ == "__main__":
