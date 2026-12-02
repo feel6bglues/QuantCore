@@ -24,7 +24,7 @@ from collections.abc import Callable
 
 import pandas as pd
 
-from qcore_contracts import market_code_int, to_canonical_symbol
+from qcore_contracts import is_index_symbol, market_code_int, to_canonical_symbol
 
 from .cleaner import DataCleaner
 from .validator import DataValidator
@@ -193,6 +193,72 @@ def parse_index_bar_tail(raw_tail: bytes) -> tuple[int, int]:
     return int(up_count), int(down_count)
 
 
+def parse_index_bars_response(body: bytes, category: int) -> list[dict[str, Any]]:
+    """Decode an INDEX bars response, consuming each bar's extra 4-byte `up/down_count` tail.
+
+    Index (000001.SH / 399001.SZ / ...) binary bars append `up_count(u16) + down_count(u16)`
+    after volume/amount. Stock decoders (tdxdata's `parse_bars_response`) do NOT consume those
+    4 bytes, so every bar after the first is misaligned (garbage OHLC). This decoder mirrors
+    the reference implementations: for each bar it reads date, OHLC (via `get_price` deltas),
+    vol/amount, then the 4-byte index tail before advancing — keeping the pointer aligned.
+
+    Daily/weekly/monthly (`category >= 4` and not 7/8) use a u32 YYYYMMDD date; minute cats use
+    a packed u16 date + u16 minutes. Prices are delta-encoded with a running `pre` accumulator.
+    """
+    from tdxdata.commands.quotes import get_price
+
+    if len(body) < 2:
+        return []
+    (ret_count,) = struct.unpack("<H", body[0:2])
+    pos = 2
+    out: list[dict[str, Any]] = []
+    pre = 0
+    for _ in range(ret_count):
+        if category < 4 or category in (7, 8):
+            zipday, tminutes = struct.unpack("<HH", body[pos : pos + 4])
+            pos += 4
+            year = (zipday >> 11) + 2004
+            month = int((zipday % 2048) / 100)
+            day = (zipday % 2048) % 100
+            hour = int(tminutes / 60)
+            minute = tminutes % 60
+            dt_str = f"{year:04d}-{month:02d}-{day:02d} {hour:02d}:{minute:02d}"
+        else:
+            (d,) = struct.unpack("<I", body[pos : pos + 4])
+            pos += 4
+            dt_str = f"{d // 10000:04d}-{d // 100 % 100:02d}-{d % 100:02d}"
+
+        od, pos = get_price(body, pos)
+        cd, pos = get_price(body, pos)
+        hd, pos = get_price(body, pos)
+        ld, pos = get_price(body, pos)
+        vol_raw, amt_raw = struct.unpack("<ff", body[pos : pos + 8])
+        pos += 8
+        # The index-specific 4-byte tail — consuming it keeps the pointer aligned.
+        up_cnt, dn_cnt = struct.unpack("<HH", body[pos : pos + 4])
+        pos += 4
+
+        o = (od + pre) / 1000.0
+        c = (od + pre + cd) / 1000.0
+        h = (od + pre + hd) / 1000.0
+        low = (od + pre + ld) / 1000.0
+        pre = od + cd + pre
+        out.append(
+            {
+                "datetime": dt_str,
+                "open": round(o, 3),
+                "close": round(c, 3),
+                "high": round(h, 3),
+                "low": round(low, 3),
+                "vol": vol_raw,
+                "amount": amt_raw,
+                "up_count": up_cnt,
+                "down_count": dn_cnt,
+            }
+        )
+    return out
+
+
 class TdxDataFastAdapter:
     """High-speed Tongdaxin adapter backed by `tdxdata` + `HAConnectionPool`."""
 
@@ -221,11 +287,40 @@ class TdxDataFastAdapter:
         # zero-wait equivalents (~200x faster request round-trip, see patch docstring).
         return patch_tdx_client(TdxClient(host=host, port=port))
 
+    def _fetch_index_page(self, client: Any, cat: int, code6: str, market: int, start_off: int) -> list[dict[str, Any]]:
+        """Fetch one page of INDEX bars via the index-safe decoder.
+
+        `client.bars()` would route through tdxdata's stock `parse_bars_response`, which
+        misaligns index bars (unconsumed 4-byte up/down_count tail). Instead we build the raw
+        request, decompress, and decode with `parse_index_bars_response`. The payload is
+        identical to the stock path's first 16 bytes (header) + body; we slice [16:] to drop
+        the response header exactly as the stock decoder does.
+        """
+        from tdxdata.client import maybe_decompress
+        from tdxdata.commands.bars import build_bars_req
+
+        payload = build_bars_req(cat, market, code6, start_off, self._page_size)
+        # Send the request, then read exactly one length-delimited frame. The patched client
+        # exposes its live socket as `.sock`; fall back to `_req` for unpatched/factory clients.
+        if hasattr(client, "sock"):
+            client.sock.sendall(payload)
+            raw = fast_recv_tdx_frame(client.sock, timeout_sec=self._timeout)
+        else:
+            raw = client._req(payload)
+        raw = maybe_decompress(raw)
+        if len(raw) <= 18:
+            return []
+        return parse_index_bars_response(raw[16:], cat)
+
     def fetch_daily_raw(self, symbol: str, start_date: date, end_date: date, max_pages: int = 8) -> pd.DataFrame:
         canon = to_canonical_symbol(symbol)
         code6, _, exch = canon.partition(".")
         market = market_code_int(canon)  # SZ=0, SH=1, BJ=2
         cat = FREQ_TO_CATEGORY["daily"]
+        # Indices (000001.SH / 399001.SZ / ...) append a 4-byte up/down_count tail per bar;
+        # tdxdata's stock `parse_bars_response` does NOT consume it -> pointer misalignment.
+        # Route index symbols through our index-safe raw decoder below.
+        is_index = is_index_symbol(canon)
 
         last_err: Exception | None = None
         for node in self._pool.get_ordered_nodes():
@@ -237,9 +332,12 @@ class TdxDataFastAdapter:
                 pages: list[list[dict[str, Any]]] = []
                 for page_idx in range(max_pages):
                     start_off = page_idx * self._page_size
-                    # Installed tdxdata exposes `bars(category, code, start, count, market)`
-                    # (positional category/code first); there is no `get_bars`.
-                    bars = client.bars(cat, code6, start=start_off, count=self._page_size, market=market)
+                    if is_index:
+                        bars = self._fetch_index_page(client, cat, code6, market, start_off)
+                    else:
+                        # Installed tdxdata exposes `bars(category, code, start, count, market)`
+                        # (positional category/code first); there is no `get_bars`.
+                        bars = client.bars(cat, code6, start=start_off, count=self._page_size, market=market)
                     if not bars:
                         break
                     pages.append(list(bars))

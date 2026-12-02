@@ -19,6 +19,7 @@ from qcore_data.tdxdata_adapter import (
     assemble_reverse_pages,
     fast_recv_tdx_frame,
     parse_index_bar_tail,
+    parse_index_bars_response,
 )
 
 
@@ -64,6 +65,45 @@ class TestV291TdxDataAdaptersAndCoverage(unittest.TestCase):
         df = adapter.fetch_daily_raw("600519.SH", date(2026, 11, 1), date(2026, 12, 1))
         self.assertEqual(len(df), 2)
         self.assertAlmostEqual(float(df["volume"].iloc[0]), 100000.0)  # 1000 hands * 100 shares
+
+    def test_parse_index_bars_response_consumes_4byte_tail(self):
+        """Index decoder must consume each bar's 4-byte up/down_count tail -> pointer stays aligned.
+
+        Builds a synthetic 2-bar DAILY index body. Each bar = u32 date + 4 varint prices + f32 vol
+        + f32 amount + u16 up_count + u16 down_count. A stock decoder would stop after amount and
+        read the NEXT bar's date from the tail bytes (garbage); ours must land on the real date.
+        """
+        def _varint(value: int) -> bytes:
+            # Single-byte non-negative delta (< 64) — exactly what get_price consumes in one byte.
+            assert 0 <= value < 64
+            return bytes([value])
+
+        def _bar(date_int: int, od: int, cd: int, hd: int, ld: int, vol: float, amt: float, up: int, dn: int) -> bytes:
+            buf = struct.pack("<I", date_int)
+            buf += _varint(od) + _varint(cd) + _varint(hd) + _varint(ld)
+            buf += struct.pack("<ff", vol, amt)
+            buf += struct.pack("<HH", up, dn)  # the index-specific 4-byte tail
+            return buf
+
+        body = struct.pack("<H", 2)  # ret_count = 2 bars
+        # bar1: pre=0 -> open=od/1000, close=(od+cd)/1000, ...
+        body += _bar(20261201, 40, 15, 20, 10, 1.0e6, 4.0e9, 93, 199)
+        # bar2 date is placed right after bar1's tail; a misaligned reader would read tail bytes as date
+        body += _bar(20261202, 41, 12, 18, 9, 1.1e6, 4.4e9, 88, 210)
+
+        bars = parse_index_bars_response(body, 9)  # category 9 = daily
+        self.assertEqual(len(bars), 2)
+        # dates align to the real u32 fields, proving the 4-byte tail was consumed
+        self.assertEqual(bars[0]["datetime"], "2026-12-01")
+        self.assertEqual(bars[1]["datetime"], "2026-12-02")
+        # OHLC delta-encoding with running `pre`
+        self.assertAlmostEqual(bars[0]["open"], 0.040, places=3)
+        self.assertAlmostEqual(bars[0]["close"], 0.055, places=3)
+        self.assertAlmostEqual(bars[0]["high"], 0.060, places=3)
+        self.assertAlmostEqual(bars[0]["low"], 0.050, places=3)
+        # up/down_count surfaced (the whole reason for the special decoder)
+        self.assertEqual(bars[0]["up_count"], 93)
+        self.assertEqual(bars[0]["down_count"], 199)
 
     def test_dual_source_3tier_failover_with_mocked_adapters(self):
         good_df = pd.DataFrame([
