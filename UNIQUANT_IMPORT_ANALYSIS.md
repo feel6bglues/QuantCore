@@ -1,9 +1,10 @@
 # UniQuant 数据湖与财务数据迁移分析报告
 
-> 版本：v1.1 ｜ 日期：2026-12-02 ｜ 适用范围：QuantCore 2.9.1 ← UniQuant 数据湖
+> 版本：v1.2 ｜ 日期：2026-12-02 ｜ 适用范围：QuantCore 3.0.1 ← UniQuant 数据湖
+> v1.2 修订（实现落地 + 一手复核）：① 导入层 `UniQuantImporter` **已实现并通过端到端实测**（下文 §2–§4 字段映射均已跑通），状态由"尚未实现"改为"已实现"；② **北交所 caveat**：GBBQ 基线含北交（338 只/2336 事件），但 **UniQuant 静态湖无北交日线**（`.BJ`=0），北交端到端复权需经实时通道回填（AkShare/TDX 均已验证可取北交日线）；③ **PIT 日历 caveat**：导入器默认用"跳周末"回退，节假日附近生效日不精确（实测 3/41 期偏移），应注入权威交易日历 `load_trade_calendar()`；④ 新增 mootdx 财务下载通道说明（§7）。
 > v1.1 修订：① GBBQ `market` 映射更正为 0=深/1=沪/2=北交（初版沪深标反且漏北交）；② 北交所复权覆盖已确认（关闭开放问题 #5）；③ 金融机构豁免条件补全为"毛利率与应收同时为零"；④ 宽表 A/B 区分硬必填与可选字段；⑤ 实测数字校正（占位列 182、数据集最新 2026-11-20、示例股改用活跃股）。
 > 目标：将 `/home/james/Documents/Project/UniQuant/data/lake`（日线/指数/财务/分红）与 `data/fq/gbbq.parquet`（复权基线）接入 QuantCore 的 `qcore-data` / `qcore-factors`，使 `LakeStorageManager`、`CorporateActionAdjuster`、`PITFinancialBridge`、`build_pit_cnmm_qar_panel` 可直接消费。
-> 状态：**分析完成（本文档）**，尚未实现。
+> 状态：**已实现**（`packages/qcore-data/src/qcore_data/uniquant_importer.py`，见 §7 mootdx 通道与 caveats）。
 
 ---
 
@@ -214,7 +215,21 @@ QuantCore 财务因子链路仅由两个模块消费财务字段（`cross_sectio
 | 5 | ~~GBBQ 北交所覆盖待确认~~ **已关闭（v1.1）**：`market=2`（920 段，8,303 行）即北交所，已覆盖 | 无需处置；qfq/hfq 北交所可用 |
 | 6 | 指数 volume 口径非股 | 指数仅用 `close` |
 | 7 | `财报公告日期` 缺失/时滞 | PIT 对齐严格校验 `ann_date ≥ report_period` |
+| 8 | **北交静态日线缺失**（v1.2 实测：`lake/quotes/daily` 中 `.BJ`=0，仅 SZ 3069 + SH 2453） | GBBQ 能复权北交，但无北交价格可复权；北交端到端需经实时通道回填（AkShare `920xxx.BJ` / TDX `market=2` 均已验证可取）。§5 第 2 步"覆盖北交股"对静态湖不可执行 |
+| 9 | **PIT 默认"跳周末"回退不精确**（v1.2 实测：3/41 期生效日与权威日历不同） | 注入权威日历：`build_table_b_cnmm_qar(..., calendar=load_trade_calendar())`；`AShareTradeCalendar` 硬编码仅含 2025–26 节假日，历史回填务必用 `trade_calendar.csv`/AkShare |
+| 10 | **mootdx 财务两个集成坑**（v1.2 实测） | ① `FinancialReader.to_data` 有 9 个重复列名，写 parquet 前须去重；② `财报公告日期` 为 YYMMDD（如 261024=2026-10-24），导入器已支持解析 |
 
 ---
 
-*本报告基于对 UniQuant 数据湖与 QuantCore 源码的实证核查；所有字段映射均经实际文件采样验证。v1.1 修订均已用一手数据/源码复核（GBBQ market 三值映射、财务豁免双条件、必填级、实测数字）。*
+## 7. mootdx 财务下载通道（v1.2 新增）
+
+除读取 UniQuant 静态湖财务外，QuantCore 亦可经 **mootdx** 直接下载季度全量财务（与 UniQuant 同源、走 `tdxpy` 协议，不受 QuantCore `tdxdata` 日线通道影响）：
+
+- **下载**：`mootdx.affair.Affair.files()` 取索引（实测 148 期，1988→2026），`Affair.fetch(downdir, filename)` 拉 `gpcw{YYYYMMDD}.zip`。注意最新一期常是**未来期占位**（仅 ~164 字节），须按 `filesize` 过滤取最近实质期。
+- **解析**：`FinancialReader.to_data(zip 内 .dat)` → DataFrame（实测最新期 5,577 只 × 659 列，中文列名）。
+- **接入**：去重列名后直接喂 `UniQuantImporter.build_table_a_pit_fundamentals` / `build_table_b_cnmm_qar`（导入器已支持 mootdx 的 YYMMDD 公告日）。关键列 `归属于母公司所有者的净利润`/`资产总计`/`财报公告日期`/`净资产收益率` 均命中。
+- **与静态湖关系**：静态湖（§3）与 mootdx 通道二选一或互补；mootdx 自足、可回填，静态湖已由 UniQuant 维护。
+
+---
+
+*本报告基于对 UniQuant 数据湖与 QuantCore 源码的实证核查；所有字段映射均经实际文件采样验证。v1.1/v1.2 修订均已用一手数据/源码复核（GBBQ market 三值映射、财务豁免双条件、必填级、实测数字、北交日线缺口、PIT 日历偏移、mootdx 集成坑）。*
