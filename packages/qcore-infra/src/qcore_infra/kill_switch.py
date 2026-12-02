@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 import json
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
 from qcore_contracts import KillSwitchError
 
@@ -25,7 +25,7 @@ class PersistentKillSwitch:
         self.state_path = Path(state_path)
         self._lock_path = self.state_path.parent / f".{self.state_path.name}.lock"
 
-    def _state(self) -> Dict[str, Any]:
+    def _state(self) -> dict[str, Any]:
         try:
             data = read_json_locked(self.state_path, default={"killed": False, "reason": ""})
         except (json.JSONDecodeError, OSError, ValueError):
@@ -46,7 +46,7 @@ class PersistentKillSwitch:
         payload = {
             "killed": True,
             "reason": str(reason),
-            "triggered_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "triggered_at": datetime.datetime.now(datetime.UTC).isoformat(),
         }
         with process_thread_lock(self._lock_path, shared=False):
             atomic_write_json(self.state_path, payload)
@@ -55,7 +55,7 @@ class PersistentKillSwitch:
         payload = {
             "killed": False,
             "reason": "",
-            "reset_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "reset_at": datetime.datetime.now(datetime.UTC).isoformat(),
         }
         with process_thread_lock(self._lock_path, shared=False):
             atomic_write_json(self.state_path, payload)

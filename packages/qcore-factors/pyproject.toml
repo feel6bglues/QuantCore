@@ -4,14 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qcore-factors"
-version = "2.9.2"
+version = "3.0.1"
 description = "QuantCore L3 PIT CNMM-QAR fundamentals, Purged WFO ML, orthogonal dual-track fusion, CPCV/PBO, DSR & LORD++."
 requires-python = ">=3.11"
 dependencies = [
-    "qcore-contracts>=2.9.2",
-    "qcore-infra>=2.9.2",
-    "qcore-data>=2.9.2",
-    "qcore-analytics>=2.9.2",
+    "qcore-contracts>=2.9.4",
+    "qcore-infra>=2.9.4",
     "numpy>=1.26",
     "pandas>=2.1",
     "scipy>=1.11",

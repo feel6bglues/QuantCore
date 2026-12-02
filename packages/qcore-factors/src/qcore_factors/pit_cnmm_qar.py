@@ -9,7 +9,7 @@ Upgrades in Iteration 2:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, FrozenSet, Sequence
+from collections.abc import Sequence
 
 import numpy as np
 import pandas as pd
@@ -17,7 +17,7 @@ import pandas as pd
 from .ml_alpha import cross_section_rank_zscore
 
 # Canonical A-share major banks, insurers, and securities firms (CSI 300 & large-cap financials)
-KNOWN_FINANCIAL_CODES: FrozenSet[str] = frozenset({
+KNOWN_FINANCIAL_CODES: frozenset[str] = frozenset({
     # Banks
     "000001", "002142", "600000", "600015", "600016", "600036", "600908", "600919",
     "600926", "601009", "601166", "601169", "601229", "601288", "601328", "601398",
@@ -35,7 +35,7 @@ KNOWN_FINANCIAL_CODES: FrozenSet[str] = frozenset({
 
 @dataclass(frozen=True, slots=True)
 class CNMMQARPanelResult:
-    features: Dict[str, np.ndarray]
+    features: dict[str, np.ndarray]
     qar_quality_score: np.ndarray
     forensic_safe_mask: np.ndarray
     financial_exempt_mask: np.ndarray
@@ -48,6 +48,7 @@ def build_pit_cnmm_qar_panel(
     symbols: Sequence[str],
     risk_z_cutoff: float = 0.8,
     qar_floor: float | None = -0.8,
+    extra_financial_codes: Sequence[str] | None = None,
 ) -> CNMMQARPanelResult:
     """Align quarterly PIT financial records onto `(T, N)` daily grid with zero lookahead."""
     t_len = len(dates)
@@ -83,20 +84,15 @@ def build_pit_cnmm_qar_panel(
 
     df["cash_conv"] = np.clip(df["ocf_to_np"], -5.0, 5.0) if "ocf_to_np" in df.columns else np.nan
 
-    # Financial-institution exemption: explicit whitelist OR structural zero/missing gross_margin & ar_days
-    fin_exempt = np.zeros(n_len, dtype=bool)
+    # Strictly causal PIT financial-institution exemption: configurable whitelist OR
+    # expanding-window (up to pit_effective_date <= date[t]) structural zero/missing gross_margin & ar_days
+    fin_codes = set(KNOWN_FINANCIAL_CODES)
+    if extra_financial_codes:
+        fin_codes.update(str(c).split(".")[0] for c in extra_financial_codes)
+    fin_exempt_2d = np.zeros((t_len, n_len), dtype=bool)
     for idx_s, s in enumerate(symbols):
-        code6 = s.split(".")[0]
-        if code6 in KNOWN_FINANCIAL_CODES:
-            fin_exempt[idx_s] = True
-    for sym, grp in df.groupby("symbol"):
-        col_i = sym_to_col[sym]
-        if fin_exempt[col_i]:
-            continue
-        gm_zero = (grp["gross_margin"].isna() | (grp["gross_margin"].abs() < 1e-6)).mean() if "gross_margin" in grp.columns else 1.0
-        ar_zero = (grp["ar_days"].isna() | (grp["ar_days"].abs() < 1e-6)).mean() if "ar_days" in grp.columns else 1.0
-        if gm_zero > 0.80 and ar_zero > 0.80:
-            fin_exempt[col_i] = True
+        if s.split(".")[0] in fin_codes:
+            fin_exempt_2d[:, idx_s] = True
 
     metric_cols = [
         "roe_eff",
@@ -112,15 +108,17 @@ def build_pit_cnmm_qar_panel(
         "dsri_proxy",
         "goodwill_to_eq",
     ]
-    mats: Dict[str, np.ndarray] = {k: np.full((t_len, n_len), np.nan, dtype=np.float64) for k in metric_cols}
-    date_ns = date_idx.asi8
+    mats: dict[str, np.ndarray] = {k: np.full((t_len, n_len), np.nan, dtype=np.float64) for k in metric_cols}
+    # Normalize both axes to nanoseconds so the PIT alignment is unit-agnostic
+    # (input may be datetime64[s]/[us]/[ns] or object date; pandas 3.x varies by source).
+    date_ns = date_idx.as_unit("ns").asi8
 
     for sym, grp in df.groupby("symbol"):
         col_i = sym_to_col[sym]
         g = grp.sort_values(["pit_effective_date", "report_period"]).drop_duplicates(
             subset=["pit_effective_date"], keep="last"
         )
-        eff_ns = g["pit_effective_date"].astype("int64").to_numpy()
+        eff_ns = g["pit_effective_date"].astype("datetime64[ns]").astype("int64").to_numpy()
         pos = np.searchsorted(eff_ns, date_ns, side="right") - 1
         valid_pos = pos >= 0
         if not np.any(valid_pos):
@@ -130,27 +128,36 @@ def build_pit_cnmm_qar_panel(
             if k in g.columns:
                 vals = g[k].to_numpy(dtype=np.float64)
                 mats[k][valid_pos, col_i] = vals[p_idx]
+        if not fin_exempt_2d[0, col_i]:
+            n_rows = len(g)
+            counts = np.arange(1, n_rows + 1, dtype=np.float64)
+            gm_is_z = (g["gross_margin"].isna() | (g["gross_margin"].abs() < 1e-6)).to_numpy(dtype=np.float64) if "gross_margin" in g.columns else np.ones(n_rows, dtype=np.float64)
+            ar_is_z = (g["ar_days"].isna() | (g["ar_days"].abs() < 1e-6)).to_numpy(dtype=np.float64) if "ar_days" in g.columns else np.ones(n_rows, dtype=np.float64)
+            gm_ratio_cum = np.cumsum(gm_is_z) / counts
+            ar_ratio_cum = np.cumsum(ar_is_z) / counts
+            pit_ex = (gm_ratio_cum > 0.80) & (ar_ratio_cum > 0.80)
+            fin_exempt_2d[valid_pos, col_i] = pit_ex[p_idx]
 
-    # CNMM Forensic Risk Composite (financial institutions strictly exempted -> 0.0)
+    # CNMM Forensic Risk Composite (strictly causal PIT financial exemption -> 0.0)
     forensic_risk = np.zeros((t_len, n_len), dtype=np.float64)
-    non_fin = ~fin_exempt
-    if np.any(non_fin):
+    non_fin_2d = ~fin_exempt_2d
+    if np.any(non_fin_2d):
         for comp_name, weight in (
             ("dsri_proxy", 0.30),
             ("cash_conv", -0.30),
             ("goodwill_to_eq", 0.20),
             ("debt_ratio", 0.20),
         ):
-            sub = mats[comp_name][:, non_fin]
+            sub = np.where(non_fin_2d, mats[comp_name], np.nan)
             med = np.nanmedian(sub, axis=1, keepdims=True)
             mad = np.nanmedian(np.abs(sub - med), axis=1, keepdims=True) * 1.4826
             scale = np.where(np.isfinite(mad) & (mad > 1e-6), mad, 1.0)
             z = np.clip((sub - med) / scale, -4.0, 4.0)
             z = np.nan_to_num(z, nan=0.0)
-            forensic_risk[:, non_fin] += weight * z
+            forensic_risk += np.where(non_fin_2d, weight * z, 0.0)
 
     forensic_safe = np.ones((t_len, n_len), dtype=bool)
-    forensic_safe[:, non_fin] = forensic_risk[:, non_fin] < float(risk_z_cutoff)
+    forensic_safe = np.where(non_fin_2d, forensic_risk < float(risk_z_cutoff), True)
 
     features = {
         "pit_roe": np.clip(mats["roe_eff"], -50.0, 80.0),
@@ -180,7 +187,7 @@ def build_pit_cnmm_qar_panel(
     for fname, w in qar_weights:
         z_f = cross_section_rank_zscore(features[fname])
         if fname in ("pit_gross_margin", "pit_roa"):
-            z_f[:, fin_exempt] = 0.0
+            z_f = np.where(fin_exempt_2d, 0.0, z_f)
         fin_ok = np.isfinite(z_f)
         num[fin_ok] += w * z_f[fin_ok]
         den[fin_ok] += w
@@ -190,13 +197,13 @@ def build_pit_cnmm_qar_panel(
 
     if qar_floor is not None:
         qar_bad = np.isfinite(qar_score) & (qar_score <= float(qar_floor))
-        forensic_safe[:, non_fin] &= ~qar_bad[:, non_fin]
+        forensic_safe = np.where(non_fin_2d, forensic_safe & ~qar_bad, True)
 
     coverage = float(np.mean(np.isfinite(mats["roe_eff"])))
     return CNMMQARPanelResult(
         features=features,
         qar_quality_score=qar_score,
         forensic_safe_mask=forensic_safe,
-        financial_exempt_mask=fin_exempt,
+        financial_exempt_mask=fin_exempt_2d[-1] if t_len > 0 else np.zeros(n_len, dtype=bool),
         coverage_ratio=round(coverage, 4),
     )

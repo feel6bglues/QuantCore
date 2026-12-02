@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Tuple
 
 import numpy as np
 
@@ -11,8 +10,8 @@ import numpy as np
 class ContiguousPanelTensor:
     """Compact C-contiguous float64 (T, N) market panel for zero-copy vectorized analytics."""
 
-    dates: Tuple[str, ...]
-    symbols: Tuple[str, ...]
+    dates: tuple[str, ...]
+    symbols: tuple[str, ...]
     open: np.ndarray
     high: np.ndarray
     low: np.ndarray
@@ -56,6 +55,20 @@ class ContiguousPanelTensor:
             + self.volume.nbytes
             + self.amount.nbytes
             + self.valid_mask.nbytes
+        )
+
+    def to_float32(self) -> ContiguousPanelTensor:
+        """Return a 50%-smaller float32 C-contiguous copy for 3,000-5,200 stock panels."""
+        return ContiguousPanelTensor(
+            dates=self.dates,
+            symbols=self.symbols,
+            open=np.ascontiguousarray(self.open, dtype=np.float32),
+            high=np.ascontiguousarray(self.high, dtype=np.float32),
+            low=np.ascontiguousarray(self.low, dtype=np.float32),
+            close=np.ascontiguousarray(self.close, dtype=np.float32),
+            volume=np.ascontiguousarray(self.volume, dtype=np.float32),
+            amount=np.ascontiguousarray(self.amount, dtype=np.float32),
+            valid_mask=self.valid_mask,
         )
 
 
@@ -128,12 +141,12 @@ def _wilder_atr_2d(high: np.ndarray, low: np.ndarray, close: np.ndarray, period:
 def compute_panel_features_2d(
     panel: ContiguousPanelTensor,
     index_close: np.ndarray | None = None,
-) -> Dict[str, np.ndarray]:
+) -> dict[str, np.ndarray]:
     """Compute 12 causal technical & microstructure features on (T, N) contiguous arrays."""
     c = panel.close
     o = panel.open
     h = panel.high
-    l = panel.low
+    lo = panel.low
     v = panel.volume
     amt = panel.amount
     t, n = c.shape
@@ -153,11 +166,11 @@ def compute_panel_features_2d(
     ret60 = _ret_k(60)
 
     # Limit-up / zero-range safe CLV
-    rng = h - l
+    rng = h - lo
     prev_c = np.empty_like(c)
     prev_c[0] = c[0]
     prev_c[1:] = c[:-1]
-    clv_raw = np.where(rng > 1e-12, ((c - l) - (h - c)) / np.where(rng > 1e-12, rng, 1.0), 0.0)
+    clv_raw = np.where(rng > 1e-12, ((c - lo) - (h - c)) / np.where(rng > 1e-12, rng, 1.0), 0.0)
     clv = np.where(
         rng <= 1e-12,
         np.where(c > prev_c * 1.001, 1.0, np.where(c < prev_c * 0.999, -1.0, 0.0)),
@@ -166,12 +179,12 @@ def compute_panel_features_2d(
     clv_ma5 = _rolling_mean_2d(clv, 5)
 
     # Wilder ATR%
-    atr14 = _wilder_atr_2d(h, l, c, 14)
+    atr14 = _wilder_atr_2d(h, lo, c, 14)
     atr_pct = atr14 / np.where(c > 0, c, np.nan)
 
     # Realized volatility 20d & Parkinson range volatility
     vol20 = _rolling_std_2d(ret1, 20)
-    hl_log = np.log(np.where((h > 0) & (l > 0), h / np.where(l > 0, l, 1.0), np.nan))
+    hl_log = np.log(np.where((h > 0) & (lo > 0), h / np.where(lo > 0, lo, 1.0), np.nan))
     parkinson20 = np.sqrt(np.maximum(_rolling_mean_2d(hl_log * hl_log, 20) / (4.0 * np.log(2.0)), 0.0))
 
     # Volume ratio 5d / 20d

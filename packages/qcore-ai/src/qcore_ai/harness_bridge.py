@@ -9,7 +9,8 @@ import json
 from pathlib import Path
 import re
 from types import MappingProxyType
-from typing import Any, Callable, Dict, Optional, Protocol
+from typing import Any, Protocol
+from collections.abc import Callable
 
 from qcore_contracts import DataStorageError, GateEvidencePacket, to_canonical_symbol
 from qcore_infra import atomic_write_json, process_thread_lock
@@ -44,7 +45,7 @@ class EvidenceCache:
 
     def get(
         self, symbol: str, as_of_date: str, prompt_version: str, evidence_sha256: str
-    ) -> Optional[Dict[str, Any]]:
+    ) -> dict[str, Any] | None:
         path = self._key_path(symbol, as_of_date, prompt_version, evidence_sha256)
         lock_p = path.parent / f".{path.name}.lock"
         with process_thread_lock(lock_p, shared=True):
@@ -64,7 +65,7 @@ class EvidenceCache:
         as_of_date: str,
         prompt_version: str,
         evidence_sha256: str,
-        payload: Dict[str, Any],
+        payload: dict[str, Any],
     ) -> Path:
         path = self._key_path(symbol, as_of_date, prompt_version, evidence_sha256)
         lock_p = path.parent / f".{path.name}.lock"
@@ -171,8 +172,8 @@ class MultimodalReportPipeline:
     def __init__(
         self,
         llm_fn: Callable[[GateEvidencePacket], tuple[str, str]],
-        cache: Optional[EvidenceCache] = None,
-        guard: Optional[HallucinationGuard] = None,
+        cache: EvidenceCache | None = None,
+        guard: HallucinationGuard | None = None,
         prompt_version: str = "v2",
     ) -> None:
         self._llm_fn = llm_fn

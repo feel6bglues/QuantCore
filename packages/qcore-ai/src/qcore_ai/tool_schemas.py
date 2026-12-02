@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any
 
 
-def export_tool_json_schemas() -> List[Dict[str, Any]]:
+def export_tool_json_schemas() -> list[dict[str, Any]]:
     """Return strict JSON Schemas for the 3 read-only QuantCore Pull Tools."""
     base_props = {
         "symbol": {

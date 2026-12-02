@@ -12,7 +12,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Optional
 
 import numpy as np
 import pandas as pd
@@ -45,7 +44,7 @@ class ModeBResult:
     n_boot: int
 
 
-def newey_west_tstat(series: np.ndarray, max_lag: Optional[int] = None) -> tuple[float, float, int]:
+def newey_west_tstat(series: np.ndarray, max_lag: int | None = None) -> tuple[float, float, int]:
     """Compute Newey-West HAC t-statistic and two-sided p-value for the mean of a 1D series."""
     arr = np.asarray(series, dtype=float)
     arr = arr[np.isfinite(arr)]
@@ -80,7 +79,7 @@ def evaluate_mode_a_cross_section(
     factor_panel: pd.DataFrame,
     forward_return_panel: pd.DataFrame,
     min_cross_section: int = 10,
-    hac_lag: Optional[int] = None,
+    hac_lag: int | None = None,
 ) -> ModeAResult:
     """Evaluate cross-sectional daily Spearman Rank-IC with Newey-West HAC inference."""
     dates = factor_panel.index.intersection(forward_return_panel.index)

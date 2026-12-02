@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Mapping, Optional, Tuple
+from collections.abc import Mapping
 
 from qcore_infra import PersistentKillSwitch
 
@@ -12,7 +12,7 @@ from qcore_infra import PersistentKillSwitch
 class ReconciliationReport:
     matched: bool
     cash_diff_cny: float
-    position_mismatches: Tuple[str, ...]
+    position_mismatches: tuple[str, ...]
     kill_switch_triggered: bool
 
 
@@ -28,10 +28,10 @@ class EODReconciler:
         local_positions: Mapping[str, int],
         broker_cash: float,
         broker_positions: Mapping[str, int],
-        kill_switch: Optional[PersistentKillSwitch] = None,
+        kill_switch: PersistentKillSwitch | None = None,
     ) -> ReconciliationReport:
         cash_diff = float(abs(local_cash - broker_cash))
-        mismatches: List[str] = []
+        mismatches: list[str] = []
         all_syms = sorted(set(local_positions.keys()) | set(broker_positions.keys()))
         for sym in all_syms:
             l_qty = int(local_positions.get(sym, 0))

@@ -24,7 +24,6 @@ from qcore_analytics import (  # noqa: E402
     UnifiedStructureDetector,
     calc_clv,
     calc_macd,
-    calc_market_entropy,
     compute_fast_indicators,
     evaluate_space_law,
     wilder_atr,
@@ -54,16 +53,16 @@ class TestM2IndicatorsAndParity(unittest.TestCase):
     def test_online_vs_batch_indicator_parity(self) -> None:
         df = _make_sample_df(100)
         h = df["high"].to_numpy()
-        l = df["low"].to_numpy()
+        lo = df["low"].to_numpy()
         c = df["close"].to_numpy()
 
         dif_b, dea_b, hist_b = calc_macd(c)
-        atr_b = wilder_atr(h, l, c, 14)
+        atr_b = wilder_atr(h, lo, c, 14)
 
         inc = IncrementalIndicatorState()
         last = {}
         for i in range(len(df)):
-            last = inc.update(float(h[i]), float(l[i]), float(c[i]))
+            last = inc.update(float(h[i]), float(lo[i]), float(c[i]))
 
         self.assertAlmostEqual(last["dif"], float(dif_b[-1]), places=10)
         self.assertAlmostEqual(last["dea"], float(dea_b[-1]), places=10)
@@ -73,9 +72,9 @@ class TestM2IndicatorsAndParity(unittest.TestCase):
     def test_clv_limit_up_flat_bar_equals_one(self) -> None:
         # Day 2 is a one-word limit-up flat bar (high == low == close > prev_close)
         h = np.array([10.5, 11.0, 9.9])
-        l = np.array([9.8, 11.0, 9.9])
+        lo = np.array([9.8, 11.0, 9.9])
         c = np.array([10.0, 11.0, 9.9])
-        clv = calc_clv(h, l, c)
+        clv = calc_clv(h, lo, c)
         self.assertEqual(clv[1], 1.0)
         self.assertEqual(clv[2], 0.0)
 

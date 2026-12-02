@@ -4,10 +4,10 @@ and Fixed DailyClearingHouse (DEFERRED_T1 / REJECTED_INSUFFICIENT_CASH)."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from datetime import date, datetime
+from datetime import date
 import math
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from collections.abc import Mapping, Sequence
 
 from qcore_contracts import calculate_trade_fees, round_buy_shares, to_canonical_symbol
 from qcore_infra import PersistentKillSwitch, read_json_locked, update_json_atomic
@@ -32,14 +32,15 @@ class OrderStore:
         self.path = Path(path)
 
     def upsert(self, order: OrderRecord) -> None:
-        def _mut(data: Dict[str, object]) -> Dict[str, object]:
-            orders = dict(data.get("orders", {})) if isinstance(data, dict) else {}
+        def _mut(data: dict[str, object]) -> dict[str, object]:
+            raw_orders = data.get("orders", {}) if isinstance(data, dict) else {}
+            orders: dict[str, object] = dict(raw_orders) if isinstance(raw_orders, dict) else {}
             orders[order.order_id] = asdict(order)
             return {"orders": orders}
 
         update_json_atomic(self.path, _mut, default_factory=lambda: {"orders": {}})
 
-    def list_orders(self) -> List[OrderRecord]:
+    def list_orders(self) -> list[OrderRecord]:
         if not self.path.exists():
             return []
         data = read_json_locked(self.path)
@@ -55,8 +56,8 @@ class ExecutionWatchdog:
 
     def select_orders_to_cancel(
         self, open_orders: Sequence[OrderRecord], now_epoch: float
-    ) -> List[OrderRecord]:
-        to_cancel: List[OrderRecord] = []
+    ) -> list[OrderRecord]:
+        to_cancel: list[OrderRecord] = []
         for order in open_orders:
             if order.status != "OPEN":
                 continue
@@ -74,7 +75,7 @@ class OrderIntent:
     score: float
     price: float
     industry: str
-    adv20_yi: Optional[float]  # Pre-injected pre-market ADV20 in 100M CNY (Fail-Closed if None/NaN)
+    adv20_yi: float | None  # Pre-injected pre-market ADV20 in 100M CNY (Fail-Closed if None/NaN)
     target_weight: float
 
 
@@ -105,15 +106,15 @@ class AtomicTailAllocator:
         nav: float,
         available_cash: float,
         available_slots: int,
-        existing_industry_weights: Optional[Mapping[str, float]] = None,
-        kill_switch: Optional[PersistentKillSwitch] = None,
-    ) -> Tuple[List[AllocationDecision], float, int]:
+        existing_industry_weights: Mapping[str, float] | None = None,
+        kill_switch: PersistentKillSwitch | None = None,
+    ) -> tuple[list[AllocationDecision], float, int]:
         if kill_switch is not None:
             kill_switch.assert_not_killed()
         rem_cash = float(available_cash)
         rem_slots = int(available_slots)
         ind_weights = dict(existing_industry_weights or {})
-        decisions: List[AllocationDecision] = []
+        decisions: list[AllocationDecision] = []
 
         # Sort strictly descending by score
         ordered = sorted(intents, key=lambda x: x.score, reverse=True)
@@ -173,11 +174,11 @@ class ClearingResult:
 class DailyClearingHouse:
     """A-share T+1 clearing house: NEVER swallows T+1 sells and NEVER allows negative cash."""
 
-    def __init__(self, initial_cash: float, trade_date: date, kill_switch: Optional[PersistentKillSwitch] = None) -> None:
+    def __init__(self, initial_cash: float, trade_date: date, kill_switch: PersistentKillSwitch | None = None) -> None:
         self.cash = float(initial_cash)
         self.trade_date = trade_date
         self.kill_switch = kill_switch
-        self.positions: Dict[str, PositionLot] = {}
+        self.positions: dict[str, PositionLot] = {}
 
     def submit_buy(self, symbol: str, shares: int, price: float) -> ClearingResult:
         if self.kill_switch is not None:

@@ -10,7 +10,6 @@ preserving long-horizon stability:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Tuple
 
 import numpy as np
 from scipy.stats import spearmanr
@@ -61,12 +60,12 @@ class DualTimescaleMLAlphaEngine:
 
     def fit_predict_adaptive(
         self,
-        features: Dict[str, np.ndarray],
+        features: dict[str, np.ndarray],
         fwd_returns: np.ndarray,
         benchmark_close: np.ndarray | None = None,
         valid_mask: np.ndarray | None = None,
         model_type: str = "elasticnet",
-    ) -> Tuple[np.ndarray, DualTimescaleReport]:
+    ) -> tuple[np.ndarray, DualTimescaleReport]:
         fast_eng = PurgedMLAlphaEngine(
             horizon_days=self.horizon_days,
             purge_days=self.purge_days,

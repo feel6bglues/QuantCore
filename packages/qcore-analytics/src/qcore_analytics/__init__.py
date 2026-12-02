@@ -1,3 +1,4 @@
+from .panel_tensor import ContiguousPanelTensor, compute_panel_features_2d
 from .gates import DeterministicGatePipeline, SpaceLawResult, evaluate_space_law
 from .indicators import (
     IncrementalIndicatorState,
@@ -33,6 +34,7 @@ __all__ = [
     "SpaceLawResult",
     "evaluate_space_law",
     "DeterministicGatePipeline",
+    "ContiguousPanelTensor",
+    "compute_panel_features_2d",
 ]
 
-from .panel_tensor import ContiguousPanelTensor, compute_panel_features_2d

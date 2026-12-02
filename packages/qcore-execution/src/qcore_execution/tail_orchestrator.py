@@ -5,9 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Sequence
+from collections.abc import Mapping, Sequence
 
-from qcore_contracts import BrokerExecutionProtocol, calculate_trade_fees
+from qcore_contracts import BrokerExecutionProtocol
 from qcore_data import FreshnessValidator
 from qcore_infra import PersistentKillSwitch
 
@@ -21,7 +21,7 @@ class WatchdogAction:
     order_id: str
     symbol: str
     action: str  # "CANCEL_BUY" | "CHASE_REPRICE_SELL"
-    new_price: Optional[float] = None
+    new_price: float | None = None
 
 
 class TailPhaseOrchestrator:
@@ -31,8 +31,8 @@ class TailPhaseOrchestrator:
         self,
         broker: BrokerExecutionProtocol,
         kill_switch: PersistentKillSwitch,
-        allocator: Optional[AtomicTailAllocator] = None,
-        reconciler: Optional[EODReconciler] = None,
+        allocator: AtomicTailAllocator | None = None,
+        reconciler: EODReconciler | None = None,
         buy_timeout_sec: float = 120.0,
         fee_buffer_rate: float = 0.001,
     ) -> None:
@@ -43,7 +43,7 @@ class TailPhaseOrchestrator:
         self.buy_timeout_sec = float(buy_timeout_sec)
         self.fee_buffer_rate = float(fee_buffer_rate)
 
-    def run_pre_market_gate(self, sla_path: Path | str) -> Dict[str, object]:
+    def run_pre_market_gate(self, sla_path: Path | str) -> dict[str, object]:
         self.kill_switch.assert_not_killed()
         return FreshnessValidator.assert_sla_green(sla_path)
 
@@ -51,10 +51,10 @@ class TailPhaseOrchestrator:
         self,
         intents: Sequence[OrderIntent],
         available_slots: int,
-        existing_industry_weights: Optional[Mapping[str, float]] = None,
-        mark_prices: Optional[Mapping[str, float]] = None,
+        existing_industry_weights: Mapping[str, float] | None = None,
+        mark_prices: Mapping[str, float] | None = None,
         now_epoch: float = 1000.0,
-    ) -> List[LiveOrder]:
+    ) -> list[LiveOrder]:
         self.kill_switch.assert_not_killed()
         acct = self.broker.query_account(mark_prices=mark_prices)
         nav = float(acct["nav"])
@@ -68,7 +68,7 @@ class TailPhaseOrchestrator:
             existing_industry_weights=existing_industry_weights,
             kill_switch=self.kill_switch,
         )
-        submitted: List[LiveOrder] = []
+        submitted: list[LiveOrder] = []
         price_by_sym = {i.symbol: i.price for i in intents}
         for idx, d in enumerate(decs):
             if not d.approved or d.shares <= 0:
@@ -79,7 +79,8 @@ class TailPhaseOrchestrator:
                 order_id=oid, symbol=d.symbol, side="BUY", shares=d.shares,
                 limit_price=px, ref_price=px, now_epoch=now_epoch,
             )
-            submitted.append(order)
+            if isinstance(order, LiveOrder):
+                submitted.append(order)
         return submitted
 
     def run_watchdog_1454(
@@ -87,9 +88,9 @@ class TailPhaseOrchestrator:
         open_orders: Sequence[LiveOrder],
         now_epoch: float,
         latest_prices: Mapping[str, float],
-    ) -> List[WatchdogAction]:
+    ) -> list[WatchdogAction]:
         """Cancel stale BUY orders before SZ 14:57 lock; chase-reprice stalled PROTECTIVE_EXIT sells."""
-        actions: List[WatchdogAction] = []
+        actions: list[WatchdogAction] = []
         for ord_rec in open_orders:
             if ord_rec.status not in (OrderStatus.OPEN, OrderStatus.PARTIALLY_FILLED):
                 continue
@@ -107,7 +108,7 @@ class TailPhaseOrchestrator:
         self,
         expected_cash: float,
         expected_positions: Mapping[str, int],
-        next_trade_date: Optional[date] = None,
+        next_trade_date: date | None = None,
     ) -> ReconciliationReport:
         acct = self.broker.query_account()
         pos = self.broker.query_positions()
@@ -119,5 +120,7 @@ class TailPhaseOrchestrator:
             kill_switch=self.kill_switch,
         )
         if rep.matched and next_trade_date is not None and hasattr(self.broker, "roll_to_next_day"):
-            self.broker.roll_to_next_day(next_trade_date)  # type: ignore[attr-defined]
+            roll_fn = getattr(self.broker, 'roll_to_next_day', None)
+            if callable(roll_fn):
+                roll_fn(next_trade_date)
         return rep

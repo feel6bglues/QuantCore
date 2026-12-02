@@ -4,9 +4,9 @@ and Dual-Profile PreTradeComplianceEngine with per-product PB sum()."""
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 import math
-from typing import Dict, List, Mapping, Optional, Tuple
+from collections.abc import Mapping
 
 import numpy as np
 from scipy.optimize import minimize
@@ -45,8 +45,8 @@ class PositionSizer:
         payoff_ratio: float,
         current_drawdown: float = 0.0,
         circuit_breaker_active: bool = False,
-        asset_vol: Optional[float] = None,
-        target_vol: Optional[float] = None,
+        asset_vol: float | None = None,
+        target_vol: float | None = None,
     ) -> PositionSizeResult:
         canon = to_canonical_symbol(symbol)
         # P0 Fix: circuit breaker MUST overwrite suggested_weight (建议仓位) to 0.0
@@ -89,7 +89,7 @@ class PortfolioSizer:
     def __init__(self, max_total_weight: float = 0.95) -> None:
         self.max_total_weight = float(max_total_weight)
 
-    def scale_weights(self, raw_weights: Mapping[str, float]) -> Dict[str, float]:
+    def scale_weights(self, raw_weights: Mapping[str, float]) -> dict[str, float]:
         clean = {to_canonical_symbol(k): max(0.0, float(v)) for k, v in raw_weights.items() if math.isfinite(v)}
         total = sum(clean.values())
         if total <= self.max_total_weight or total <= 1e-12:
@@ -157,7 +157,7 @@ class PortfolioOptimizer:
         return full_w
 
 
-class ComplianceProfile(str, Enum):
+class ComplianceProfile(StrEnum):
     LONG_ONLY_SWING = "LONG_ONLY_SWING"
     MARKET_NEUTRAL_HEDGE = "MARKET_NEUTRAL_HEDGE"
 
@@ -168,8 +168,8 @@ class ComplianceVerdict:
     profile: ComplianceProfile
     gross_exposure: float
     net_exposure: float
-    product_exposures: Dict[str, float]
-    violations: Tuple[str, ...] = ()
+    product_exposures: dict[str, float]
+    violations: tuple[str, ...] = ()
 
 
 class PreTradeComplianceEngine:
@@ -181,8 +181,8 @@ class PreTradeComplianceEngine:
         max_single_weight: float = 0.20,
         max_industry_weight: float = 0.35,
         max_product_exposure: float = 1.0,
-        max_gross_exposure: Optional[float] = None,
-        max_abs_net_exposure: Optional[float] = None,
+        max_gross_exposure: float | None = None,
+        max_abs_net_exposure: float | None = None,
     ) -> None:
         self.profile = profile
         self.max_single_weight = float(max_single_weight)
@@ -198,14 +198,14 @@ class PreTradeComplianceEngine:
     def check_portfolio(
         self,
         weights: Mapping[str, float],
-        industry_map: Optional[Mapping[str, str]] = None,
-        product_map: Optional[Mapping[str, str]] = None,
+        industry_map: Mapping[str, str] | None = None,
+        product_map: Mapping[str, str] | None = None,
     ) -> ComplianceVerdict:
-        violations: List[str] = []
+        violations: list[str] = []
         gross = 0.0
         net = 0.0
-        ind_agg: Dict[str, float] = {}
-        prod_agg: Dict[str, float] = {}
+        ind_agg: dict[str, float] = {}
+        prod_agg: dict[str, float] = {}
 
         for sym, w in weights.items():
             fw = float(w)

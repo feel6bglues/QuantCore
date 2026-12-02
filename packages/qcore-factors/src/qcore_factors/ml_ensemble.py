@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Tuple
 
 import numpy as np
 from scipy.stats import spearmanr
@@ -16,7 +15,7 @@ class EnsembleReport:
     mean_rank_ic: float
     ic_ir: float
     positive_ic_ratio: float
-    avg_model_weights: Dict[str, float]
+    avg_model_weights: dict[str, float]
 
 
 class OnlineICWeightedEnsemble:
@@ -41,10 +40,10 @@ class OnlineICWeightedEnsemble:
 
     def combine(
         self,
-        model_scores: Dict[str, np.ndarray],
+        model_scores: dict[str, np.ndarray],
         fwd_returns: np.ndarray,
         valid_mask: np.ndarray | None = None,
-    ) -> Tuple[np.ndarray, EnsembleReport]:
+    ) -> tuple[np.ndarray, EnsembleReport]:
         names = sorted(model_scores.keys())
         m_cnt = len(names)
         if m_cnt == 0:
@@ -72,7 +71,7 @@ class OnlineICWeightedEnsemble:
 
         decay = float(0.5 ** (1.0 / max(self.ic_half_life, 1.0)))
         combined = np.full((t, n), np.nan, dtype=np.float64)
-        weight_hist: List[np.ndarray] = []
+        weight_hist: list[np.ndarray] = []
 
         ewm_ic = np.zeros(m_cnt, dtype=np.float64)
         ewm_w = np.zeros(m_cnt, dtype=np.float64)
@@ -121,7 +120,7 @@ class OnlineICWeightedEnsemble:
             combined[d, ok] = num[ok] / den[ok]
 
         # Evaluate combined OOS Rank-IC
-        ics: List[float] = []
+        ics: list[float] = []
         for d in range(t):
             mask = np.isfinite(combined[d]) & np.isfinite(fwd_returns[d])
             if valid_mask is not None:
@@ -135,9 +134,9 @@ class OnlineICWeightedEnsemble:
                         ics.append(float(r))
 
         ic_arr = np.asarray(ics, dtype=np.float64)
-        mean_ic = float(np.mean(ic_arr)) if len(ic_arr) else 0.0
+        mean_ic_val: float = float(np.mean(ic_arr)) if len(ic_arr) else 0.0
         ic_std = float(np.std(ic_arr, ddof=1)) if len(ic_arr) > 1 else 0.0
-        ic_ir = float(mean_ic / ic_std) if ic_std > 1e-12 else 0.0
+        ic_ir_val: float = float(mean_ic_val / ic_std) if ic_std > 1e-12 else 0.0
         pos_ratio = float(np.mean(ic_arr > 0)) if len(ic_arr) else 0.0
 
         if weight_hist:
@@ -148,8 +147,8 @@ class OnlineICWeightedEnsemble:
 
         rep = EnsembleReport(
             oos_dates=len(ics),
-            mean_rank_ic=round(mean_ic, 5),
-            ic_ir=round(ic_ir, 4),
+            mean_rank_ic=round(mean_ic_val, 5),
+            ic_ir=round(ic_ir_val, 4),
             positive_ic_ratio=round(pos_ratio, 4),
             avg_model_weights=w_dict,
         )

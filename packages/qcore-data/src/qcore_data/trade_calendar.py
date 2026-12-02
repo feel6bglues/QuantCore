@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
-from typing import Iterable, Set
+from collections.abc import Iterable
 
 
 # Official SSE/SZSE market holidays (2025-2026 core statutory closures; extensible via constructor)
@@ -30,7 +30,7 @@ class AShareTradeCalendar:
     """Deterministic A-share trading calendar (satisfies TradeCalendarProtocol)."""
 
     def __init__(self, extra_holidays: Iterable[date] = ()) -> None:
-        self._holidays: Set[date] = {date.fromisoformat(s) for s in _DEFAULT_HOLIDAYS_ISO}
+        self._holidays: set[date] = {date.fromisoformat(s) for s in _DEFAULT_HOLIDAYS_ISO}
         self._holidays.update(extra_holidays)
 
     def is_trading_day(self, d: date) -> bool:

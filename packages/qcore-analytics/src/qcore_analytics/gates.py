@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
-from typing import List, Optional, Tuple
 
 import pandas as pd
 
@@ -22,8 +21,8 @@ from .structure import SignalEngineConfig, StructuralContext, UnifiedStructureDe
 @dataclass(frozen=True, slots=True)
 class SpaceLawResult:
     passed: bool
-    p_min: Optional[float]
-    p_max: Optional[float]
+    p_min: float | None
+    p_max: float | None
     theta_limit: float
     reason: str = ""
 
@@ -78,14 +77,14 @@ class DeterministicGatePipeline:
         symbol: str,
         df: pd.DataFrame,
         *,
-        name: Optional[str] = None,
+        name: str | None = None,
         macro_lamp: str = "GREEN",
         market_regime: str = "NORMAL",
-        adv20_yi: Optional[float] = None,
-        days_listed: Optional[int] = None,
+        adv20_yi: float | None = None,
+        days_listed: int | None = None,
         is_st: bool = False,
         min_adv20_yi: float = 0.50,
-    ) -> Tuple[TechnicalGateSnapshot, DeterministicGateVerdict]:
+    ) -> tuple[TechnicalGateSnapshot, DeterministicGateVerdict]:
         if df is None or len(df) < 6:
             snap = TechnicalGateSnapshot(close=0.0, indicators={}, engines={"pipeline": {"status": "INSUFFICIENT_DATA"}})
             verdict = DeterministicGateVerdict(final_action="FORCE_WAIT", buy_blockers=("INSUFFICIENT_DATA",))
@@ -96,9 +95,9 @@ class DeterministicGatePipeline:
         rets = df["close"].pct_change()
         tail = self.tail_risk.evaluate(rets)
 
-        buy_blockers: List[str] = []
-        sell_triggers: List[str] = []
-        veto_chain: List[str] = []
+        buy_blockers: list[str] = []
+        sell_triggers: list[str] = []
+        veto_chain: list[str] = []
 
         # L0: Macro, Regime & Tail-Risk Gate
         if macro_lamp == "RED" or market_regime in ("FROZEN", "UNKNOWN"):

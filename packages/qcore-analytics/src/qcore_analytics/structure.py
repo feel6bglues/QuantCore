@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Tuple
 
 import numpy as np
 import pandas as pd
@@ -32,7 +31,7 @@ class StructuralContext:
     atr_14: float
     is_valid_tr: bool
     phase: str
-    events: Tuple[str, ...]
+    events: tuple[str, ...]
 
 
 class UnifiedStructureDetector:
@@ -46,21 +45,21 @@ class UnifiedStructureDetector:
             return StructuralContext(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, False, "INSUFFICIENT_DATA", ())
 
         h = df["high"].to_numpy(dtype=np.float64)
-        l = df["low"].to_numpy(dtype=np.float64)
+        lo = df["low"].to_numpy(dtype=np.float64)
         c = df["close"].to_numpy(dtype=np.float64)
         v = df["adj_volume"].to_numpy(dtype=np.float64) if "adj_volume" in df.columns else df["volume"].to_numpy(dtype=np.float64)
 
         # Compute Wilder ATR once and reuse across ZigZag + stop anchor
-        atr_arr = wilder_atr(h, l, c, self.config.atr_period)
+        atr_arr = wilder_atr(h, lo, c, self.config.atr_period)
         atr_last = float(atr_arr[-1])
         vr10 = calc_vr(v, 10, exclude_current=False)
-        clv_arr = calc_clv(h, l, c)
+        clv_arr = calc_clv(h, lo, c)
 
         win = min(len(df), self.config.tr_lookback)
         # Strictly causal window excluding current bar for reference TR bounds
         ref_slice = slice(max(0, len(df) - win - 1), len(df) - 1)
         creek_t = float(np.max(h[ref_slice]))
-        ice_l = float(np.min(l[ref_slice]))
+        ice_l = float(np.min(lo[ref_slice]))
         is_valid_tr = creek_t > ice_l > 0.0
 
         # Operative stop sits 0.5% below Ice_L (clipped strictly below latest close if valid)
@@ -69,7 +68,7 @@ class UnifiedStructureDetector:
 
         events = []
         last_c = float(c[-1])
-        last_l = float(l[-1])
+        last_l = float(lo[-1])
         last_vr = float(vr10[-1])
         last_clv = float(clv_arr[-1])
 

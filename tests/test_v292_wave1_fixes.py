@@ -1,5 +1,4 @@
 import unittest
-import numpy as np
 import pandas as pd
 from qcore_data.cleaner import DataCleaner
 from qcore_factors.pit_cnmm_qar import build_pit_cnmm_qar_panel

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
-from typing import Dict, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 import pandas as pd
 
@@ -19,7 +19,7 @@ class PITPanelBuilder:
 
     @staticmethod
     def build_field_panel(symbol_frames: Mapping[str, pd.DataFrame], field: str = "close") -> pd.DataFrame:
-        series_map: Dict[str, pd.Series] = {}
+        series_map: dict[str, pd.Series] = {}
         for sym, df in symbol_frames.items():
             if df is None or df.empty or field not in df.columns:
                 continue
@@ -34,7 +34,7 @@ class PITPanelBuilder:
 class FactorWhitelistPublisher:
     """Publishes versioned `factors_whitelist.json` strictly allowing PRODUCTION_WHITELIST factors."""
 
-    def publish(self, decisions: Sequence[AlphaTierDecision], output_path: Path | str, version: str = "2.0.0") -> Dict[str, object]:
+    def publish(self, decisions: Sequence[AlphaTierDecision], output_path: Path | str, version: str = "2.0.0") -> dict[str, object]:
         approved = [
             {
                 "factor_id": d.factor_id,
@@ -47,9 +47,9 @@ class FactorWhitelistPublisher:
             if d.tier == AlphaTier.PRODUCTION_WHITELIST
         ]
         rejected = [d.factor_id for d in decisions if d.tier != AlphaTier.PRODUCTION_WHITELIST]
-        payload: Dict[str, object] = {
+        payload: dict[str, object] = {
             "schema_version": version,
-            "published_at_utc": datetime.now(timezone.utc).isoformat(),
+            "published_at_utc": datetime.now(UTC).isoformat(),
             "approved_count": len(approved),
             "approved_factors": approved,
             "excluded_factors": rejected,

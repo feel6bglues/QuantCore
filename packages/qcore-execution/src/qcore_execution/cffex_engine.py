@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 
 
-class FuturesSide(str, Enum):
+class FuturesSide(StrEnum):
     LONG_OPEN = "LONG_OPEN"
     SHORT_OPEN = "SHORT_OPEN"
     LONG_CLOSE = "LONG_CLOSE"

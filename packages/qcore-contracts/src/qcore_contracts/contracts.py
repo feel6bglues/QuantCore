@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field, fields, is_dataclass
+from dataclasses import dataclass, field
 import datetime
 import hashlib
 import json
 import math
 from types import MappingProxyType
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 
 
 _ACTION_MAP = {
@@ -118,19 +118,22 @@ class TradingSignal:
     shares: int = 0
     symbol: str = ""
     price: float = 0.0
-    timestamp: Optional[datetime.datetime] = None
+    timestamp: datetime.datetime | None = None
     metadata: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "metadata", _freeze_value(self.metadata))
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> "TradingSignal":
+    def from_dict(cls, data: dict[str, Any]) -> TradingSignal:
         raw_action = str(data.get("action", "HOLD"))
         action = _ACTION_MAP.get(raw_action, raw_action)
         ts = data.get("timestamp")
-        if isinstance(ts, str) and ts:
-            ts = datetime.datetime.fromisoformat(ts)
+        parsed_ts: datetime.datetime | None = None
+        if isinstance(ts, datetime.datetime):
+            parsed_ts = ts
+        elif isinstance(ts, str) and ts:
+            parsed_ts = datetime.datetime.fromisoformat(ts)
         return cls(
             action=action,
             reason=str(data.get("reason", "")),
@@ -139,11 +142,11 @@ class TradingSignal:
             shares=int(data.get("shares", 0)),
             symbol=str(data.get("symbol", "")),
             price=float(data.get("price", 0.0)),
-            timestamp=ts,
+            timestamp=parsed_ts,
             metadata=dict(data.get("metadata") or {}),
         )
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         ts = self.timestamp.isoformat() if isinstance(self.timestamp, datetime.datetime) else None
         return {
             "action": self.action,
@@ -165,9 +168,9 @@ class CandidateSignal:
     confidence: float
     direction: int
     strength: float
-    price_target: Optional[float] = None
-    stop_loss: Optional[float] = None
-    timestamp: Optional[datetime.datetime] = None
+    price_target: float | None = None
+    stop_loss: float | None = None
+    timestamp: datetime.datetime | None = None
     shares: int = 0
     metadata: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
 
@@ -193,18 +196,18 @@ class FundamentalFactorSnapshot:
     report_period: str = ""
     report_type: str = ""  # Q1 | H1 | Q3 | FY
     announce_date: str = ""
-    announce_staleness_days: Optional[int] = None
+    announce_staleness_days: int | None = None
     is_pit_verified: bool = False
     has_restatement_flag: bool = False
     sw_l1_code: str = ""
     sw_l1_name: str = ""
-    industry_rs60: Optional[float] = None
+    industry_rs60: float | None = None
     cf_to_np_status: str = "DATA_UNAVAILABLE"  # NORMAL | NEGATIVE_DENOMINATOR | DATA_UNAVAILABLE
-    fundamentals: Mapping[str, Optional[float]] = field(default_factory=lambda: MappingProxyType({}))
-    valuations: Mapping[str, Optional[float]] = field(default_factory=lambda: MappingProxyType({}))
+    fundamentals: Mapping[str, float | None] = field(default_factory=lambda: MappingProxyType({}))
+    valuations: Mapping[str, float | None] = field(default_factory=lambda: MappingProxyType({}))
     forensics: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
-    cross_sectional_factors: Mapping[str, Optional[float]] = field(default_factory=lambda: MappingProxyType({}))
-    event_risks: Mapping[str, Optional[float]] = field(default_factory=lambda: MappingProxyType({}))
+    cross_sectional_factors: Mapping[str, float | None] = field(default_factory=lambda: MappingProxyType({}))
+    event_risks: Mapping[str, float | None] = field(default_factory=lambda: MappingProxyType({}))
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "fundamentals", _freeze_value(self.fundamentals))
@@ -218,10 +221,10 @@ class FundamentalFactorSnapshot:
 class DeterministicGateVerdict:
     final_action: str  # BUY | SELL | HOLD | FORCE_WAIT
     score: float = 0.0
-    buy_blockers: Tuple[str, ...] = ()
-    sell_triggers: Tuple[str, ...] = ()
-    veto_chain: Tuple[str, ...] = ()
-    stop_loss_anchor: Optional[float] = None
+    buy_blockers: tuple[str, ...] = ()
+    sell_triggers: tuple[str, ...] = ()
+    veto_chain: tuple[str, ...] = ()
+    stop_loss_anchor: float | None = None
     suggested_shares: int = 0
 
     def __post_init__(self) -> None:
@@ -241,12 +244,12 @@ class GateEvidencePacket:
     timeframe: str = "daily+5m"
     freshness_sla: str = "GREEN"
     adjust_mode: str = "qfq"
-    missing_fields: Tuple[str, ...] = ()
+    missing_fields: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "missing_fields", tuple(self.missing_fields))
 
-    def to_canonical_dict(self) -> Dict[str, Any]:
+    def to_canonical_dict(self) -> dict[str, Any]:
         return _canonicalize_value(self)
 
     def compute_sha256(self) -> str:
@@ -254,7 +257,7 @@ class GateEvidencePacket:
         raw = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         canonical = self.to_canonical_dict()
         raw = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         canonical["evidence_sha256"] = hashlib.sha256(raw.encode("utf-8")).hexdigest()
@@ -264,7 +267,7 @@ class GateEvidencePacket:
 @dataclass(frozen=True, slots=True)
 class BatchFetchResult:
     data: Mapping[str, Any]
-    failed_symbols: Tuple[str, ...] = ()
+    failed_symbols: tuple[str, ...] = ()
     partial_batches: int = 0
 
     def __post_init__(self) -> None:

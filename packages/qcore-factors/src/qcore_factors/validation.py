@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from itertools import combinations
 import math
-from typing import Callable, List, Optional, Sequence, Tuple
+from collections.abc import Callable, Sequence
 
 import numpy as np
 import pandas as pd
@@ -54,7 +54,7 @@ class PurgedWalkForwardSplitter:
         self,
         entry_date_idx: Sequence[int],
         event_exit_date_idx: Sequence[int],
-    ) -> List[PurgedWFOSplit]:
+    ) -> list[PurgedWFOSplit]:
         entries = np.asarray(entry_date_idx, dtype=int)
         exits = np.asarray(event_exit_date_idx, dtype=int)
         if len(entries) != len(exits) or len(entries) == 0:
@@ -71,7 +71,7 @@ class PurgedWalkForwardSplitter:
         med_horizon = int(np.median(exits - entries))
         hac_lag = max(1, med_horizon)
 
-        splits: List[PurgedWFOSplit] = []
+        splits: list[PurgedWFOSplit] = []
         for fold in range(self.n_splits):
             test_start = int(edges[fold + 1])
             test_end = int(edges[fold + 2]) - 1
@@ -113,7 +113,7 @@ class CPCVResult:
     n_combinations: int
     median_logit: float
     mean_oos_rank_pct: float
-    logits: Tuple[float, ...]
+    logits: tuple[float, ...]
 
 
 class CPCVPBOAnalyzer:
@@ -155,7 +155,7 @@ class CPCVPBOAnalyzer:
         p_sum = np.vstack([np.zeros((1, n_strats), dtype=float), np.cumsum(clean, axis=0)])
         p_sq = np.vstack([np.zeros((1, n_strats), dtype=float), np.cumsum(clean * clean, axis=0)])
 
-        def _range_stats(s_idx: int, e_idx: int) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        def _range_stats(s_idx: int, e_idx: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             if e_idx <= s_idx:
                 z = np.zeros(n_strats, dtype=float)
                 return z, z, z
@@ -168,8 +168,8 @@ class CPCVPBOAnalyzer:
             return np.where((cnt > 1.0) & (sd > 1e-12), mu / np.where(sd > 1e-12, sd, 1.0), 0.0)
 
         blk_stats = [_range_stats(s, e) for s, e in block_ranges]
-        logits: List[float] = []
-        oos_ranks: List[float] = []
+        logits: list[float] = []
+        oos_ranks: list[float] = []
 
         for is_blocks in combinations(range(self.n_blocks), half):
             is_set = set(is_blocks)
@@ -361,7 +361,7 @@ class PlaceboAuditor:
         close_panel: pd.DataFrame,
         factor_panel_fn: Callable[[pd.DataFrame], pd.DataFrame],
         cutoff_fractions: Sequence[float] = (0.35, 0.55, 0.75),
-    ) -> Tuple[bool, float]:
+    ) -> tuple[bool, float]:
         """Cross-sectional multi-cutoff lookahead audit on a `(T, N)` panel."""
         base = factor_panel_fn(close_panel).reindex(index=close_panel.index, columns=close_panel.columns)
         n = len(close_panel)

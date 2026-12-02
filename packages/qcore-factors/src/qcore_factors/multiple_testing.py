@@ -12,11 +12,12 @@ P0 Fixes enforced on entry:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from enum import Enum
+from dataclasses import dataclass
+from enum import StrEnum
 import math
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 from scipy import stats
@@ -58,7 +59,7 @@ def nyholt_effective_trials(corr_matrix: np.ndarray) -> float:
     return float(np.clip(m_eff, 1.0, float(m)))
 
 
-def _bartlett_t_eff(returns: np.ndarray, max_lag: Optional[int] = None) -> float:
+def _bartlett_t_eff(returns: np.ndarray, max_lag: int | None = None) -> float:
     t_len = len(returns)
     if t_len < 4:
         return float(t_len)
@@ -79,8 +80,8 @@ def _bartlett_t_eff(returns: np.ndarray, max_lag: Optional[int] = None) -> float
 def deflated_sharpe_ratio(
     period_returns: Sequence[float],
     m_eff: float = 1.0,
-    sr_variance: Optional[float] = None,
-    bartlett_lag: Optional[int] = None,
+    sr_variance: float | None = None,
+    bartlett_lag: int | None = None,
 ) -> DSRResult:
     """Bailey & Lopez de Prado (2014) Deflated Sharpe Ratio (non-annualized, Bartlett T_eff)."""
     arr = np.asarray(period_returns, dtype=float)
@@ -147,9 +148,9 @@ class LORDPlusPlusLedger:
     def __init__(
         self,
         target_fdr: float = 0.05,
-        w0: Optional[float] = None,
-        ledger_path: Optional[Path] = None,
-        max_trials: Optional[int] = 200,
+        w0: float | None = None,
+        ledger_path: Path | None = None,
+        max_trials: int | None = 200,
     ) -> None:
         if not (0.0 < target_fdr < 1.0):
             raise ValueError("target_fdr must be in (0, 1).")
@@ -164,8 +165,8 @@ class LORDPlusPlusLedger:
             raw_sum = sum(self._raw_gamma(k) for k in range(1, self.max_trials + 1))
             if raw_sum > 0:
                 self._gamma_norm = 1.0 / raw_sum
-        self._decisions: List[LORDDecision] = []
-        self._discovery_times: List[int] = []
+        self._decisions: list[LORDDecision] = []
+        self._discovery_times: list[int] = []
         if self.ledger_path is not None:
             self._load()
 
@@ -205,9 +206,9 @@ class LORDPlusPlusLedger:
                 self._discovery_times.append(t)
             return dec
 
-        holder: List[LORDDecision] = []
+        holder: list[LORDDecision] = []
 
-        def _mut(data: Dict[str, object]) -> Dict[str, object]:
+        def _mut(data: dict[str, object]) -> dict[str, object]:
             self._hydrate_from_dict(data)
             t = len(self._decisions) + 1
             alpha_t = self.next_alpha()
@@ -265,7 +266,7 @@ class LORDPlusPlusLedger:
         }
         atomic_write_json(self.ledger_path, payload)
 
-    def _hydrate_from_dict(self, data: Dict[str, object]) -> None:
+    def _hydrate_from_dict(self, data: dict[str, Any]) -> None:
         if not data:
             return
         saved_alpha = data.get("target_fdr")
@@ -276,7 +277,7 @@ class LORDPlusPlusLedger:
             raise ValueError(f"LORD++ ledger w0 mismatch: disk={saved_w0}, init={self.w0}")
         self._decisions = []
         self._discovery_times = []
-        for item in data.get("decisions", []):  # type: ignore[union-attr]
+        for item in data.get("decisions", []):
             dec = LORDDecision(
                 trial_index=int(item["trial_index"]),
                 factor_id=str(item["factor_id"]),
@@ -297,7 +298,7 @@ class LORDPlusPlusLedger:
             self._hydrate_from_dict(data)
 
 
-class AlphaTier(str, Enum):
+class AlphaTier(StrEnum):
     REJECTED = "REJECTED"
     WATCHLIST = "WATCHLIST"
     CANDIDATE = "CANDIDATE"
@@ -313,7 +314,7 @@ class AlphaTierDecision:
     dsr: float
     pbo: float
     lord_rejected: bool
-    reasons: Tuple[str, ...] = ()
+    reasons: tuple[str, ...] = ()
 
 
 class AlphaTierEngine:
@@ -343,7 +344,7 @@ class AlphaTierEngine:
             raise ValueError("direction must be +1 or -1.")
         # P0 Fix: orient inverted factor sign before checking positive edge
         oriented_ic = float(raw_mean_ic * direction)
-        reasons: List[str] = []
+        reasons: list[str] = []
 
         if not placebo_passed:
             reasons.append("PLACEBO_OR_LOOKAHEAD_FAILED")

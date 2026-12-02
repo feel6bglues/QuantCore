@@ -9,7 +9,7 @@ import unittest
 
 import pandas as pd
 
-from qcore_contracts import BrokerExecutionProtocol, DataStorageError, KillSwitchError
+from qcore_contracts import BrokerExecutionProtocol, DataStorageError
 from qcore_data import (
     AShareTradeCalendar,
     DualSourceMarketAdapter,

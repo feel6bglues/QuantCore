@@ -6,7 +6,8 @@ import json
 import os
 from pathlib import Path
 import threading
-from typing import Any, Callable, Optional
+from typing import Any
+from collections.abc import Callable
 import uuid
 
 from .locks import process_thread_lock
@@ -64,7 +65,7 @@ def update_json_atomic(
     dest: Path | str,
     updater: Callable[[Any], Any],
     *,
-    default_factory: Optional[Callable[[], Any]] = None,
+    default_factory: Callable[[], Any] | None = None,
     indent: int = 2,
 ) -> Any:
     """Atomic Read-Modify-Write under exclusive cross-process + thread lock."""

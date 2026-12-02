@@ -15,9 +15,8 @@ from pathlib import Path
 import re
 import sys
 import tomllib
-from typing import Dict, List, Set
 
-ALLOWED_DEPS: Dict[str, Set[str]] = {
+ALLOWED_DEPS: dict[str, set[str]] = {
     "qcore_contracts": set(),
     "qcore_infra": {"qcore_contracts"},
     "qcore_data": {"qcore_contracts", "qcore_infra"},
@@ -34,9 +33,9 @@ ALLOWED_DEPS: Dict[str, Set[str]] = {
     },
 }
 
-ZERO_IO_PACKAGES: Set[str] = {"qcore_contracts", "qcore_analytics"}
+ZERO_IO_PACKAGES: set[str] = {"qcore_contracts", "qcore_analytics"}
 
-FORBIDDEN_IO_MODULES: Set[str] = {
+FORBIDDEN_IO_MODULES: set[str] = {
     "os", "io", "pathlib", "builtins", "ctypes", "asyncio", "ssl",
     "zipfile", "tarfile", "gzip", "bz2", "lzma", "multiprocessing",
     "requests", "urllib", "urllib3", "http", "httpx", "aiohttp", "websockets",
@@ -46,8 +45,8 @@ FORBIDDEN_IO_MODULES: Set[str] = {
     "importlib", "runpy", "pkgutil",
 }
 
-FORBIDDEN_IO_CALL_NAMES: Set[str] = {"open", "__import__", "eval", "exec", "compile", "getattr", "setattr"}
-FORBIDDEN_IO_ATTRS: Set[str] = {
+FORBIDDEN_IO_CALL_NAMES: set[str] = {"open", "__import__", "eval", "exec", "compile", "getattr", "setattr"}
+FORBIDDEN_IO_ATTRS: set[str] = {
     "open", "write_text", "write_bytes", "read_text", "read_bytes", "unlink", "mkdir",
     "rmdir", "remove", "rename", "replace", "touch", "glob", "rglob", "listdir",
     "system", "popen", "read_parquet", "to_parquet", "read_csv", "to_csv",
@@ -74,7 +73,7 @@ class _BoundaryVisitor(ast.NodeVisitor):
         self.py_file = py_file
         self.allowed = ALLOWED_DEPS[pkg_name]
         self.is_zero_io = pkg_name in ZERO_IO_PACKAGES
-        self.violations: List[str] = []
+        self.violations: list[str] = []
 
     def visit_Assign(self, node: ast.Assign) -> None:
         if self.is_zero_io:
@@ -147,14 +146,14 @@ def _extract_dep_name(spec: str) -> str:
     return m.group(1).lower().replace("-", "_") if m else ""
 
 
-def _check_pyproject_deps(pkg_dir: Path, pkg_mod_name: str) -> List[str]:
-    violations: List[str] = []
+def _check_pyproject_deps(pkg_dir: Path, pkg_mod_name: str) -> list[str]:
+    violations: list[str] = []
     pp = pkg_dir / "pyproject.toml"
     if not pp.exists():
         return [f"PYPROJECT_MISSING {pkg_dir}: missing pyproject.toml"]
     data = tomllib.loads(pp.read_text(encoding="utf-8"))
     proj = data.get("project", {})
-    all_specs: List[str] = list(proj.get("dependencies", []))
+    all_specs: list[str] = list(proj.get("dependencies", []))
     for grp_deps in (proj.get("optional-dependencies") or {}).values():
         all_specs.extend(grp_deps)
     for grp_deps in (data.get("dependency-groups") or {}).values():
@@ -204,11 +203,11 @@ def _declared_deps_sets(pkg_dir: Path) -> tuple[set[str], set[str]]:
     return req, opt
 
 
-def _check_third_party_imports(py_file: Path, pkg_name: str, req_deps: set[str], opt_deps: set[str]) -> List[str]:
+def _check_third_party_imports(py_file: Path, pkg_name: str, req_deps: set[str], opt_deps: set[str]) -> list[str]:
     """Layer 4: Verify all top-level third-party imports are in `dependencies`,
     and lazy function-body third-party imports are in `dependencies` or `optional-dependencies`.
     """
-    violations: List[str] = []
+    violations: list[str] = []
     tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
     stdlib = set(sys.stdlib_module_names) | {"__future__"}
 
@@ -255,8 +254,8 @@ def _check_third_party_imports(py_file: Path, pkg_name: str, req_deps: set[str],
     return violations
 
 
-def check_workspace(packages_root: Path) -> List[str]:
-    violations: List[str] = []
+def check_workspace(packages_root: Path) -> list[str]:
+    violations: list[str] = []
     if not packages_root.exists():
         return [f"Packages root does not exist: {packages_root}"]
 
@@ -281,7 +280,7 @@ def check_workspace(packages_root: Path) -> List[str]:
     return violations
 
 
-def main(argv: List[str]) -> int:
+def main(argv: list[str]) -> int:
     root = Path(argv[1]) if len(argv) > 1 else Path("packages")
     violations = check_workspace(root)
     if violations:

@@ -13,7 +13,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 import datetime
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Optional
 
 from .exceptions import InvalidOrderRuleError
 from .symbol import BoardType, detect_board_type
@@ -37,11 +36,11 @@ class BoardRule:
 
 @dataclass(frozen=True, slots=True)
 class LimitPriceStatus:
-    limit_up_price: Optional[float]
-    limit_down_price: Optional[float]
+    limit_up_price: float | None
+    limit_down_price: float | None
     is_limit_up: bool
     is_limit_down: bool
-    effective_limit_pct: Optional[float]
+    effective_limit_pct: float | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,14 +51,14 @@ class TradeFeeBreakdown:
     total_fee: float
 
 
-def _is_st_name(name: Optional[str]) -> bool:
+def _is_st_name(name: str | None) -> bool:
     if not name:
         return False
     upper = name.strip().upper()
     return upper.startswith(("ST", "*ST", "S*ST", "SST"))
 
 
-def get_board_rule(symbol: str, name: Optional[str] = None) -> BoardRule:
+def get_board_rule(symbol: str, name: str | None = None) -> BoardRule:
     """Return exact A-share board rule (Board-first then ST!)."""
     board = detect_board_type(symbol)
     is_st = _is_st_name(name)
@@ -87,8 +86,8 @@ def check_limit_status(
     price: float,
     pre_close: float,
     symbol: str,
-    name: Optional[str] = None,
-    trading_days_listed: Optional[int] = None,
+    name: str | None = None,
+    trading_days_listed: int | None = None,
 ) -> LimitPriceStatus:
     """Compute exact fen-rounded A-share limit-up/down prices and status."""
     if pre_close <= 0 or price <= 0:
@@ -122,7 +121,7 @@ def validate_order_shares(
     symbol: str,
     shares: int,
     side: str,
-    holding_shares: Optional[int] = None,
+    holding_shares: int | None = None,
 ) -> bool:
     """Validate A-share order share quantity.
 
@@ -169,7 +168,7 @@ def round_buy_shares(symbol: str, raw_shares: int) -> int:
     return rule.min_buy_shares + (extra // rule.buy_step_shares) * rule.buy_step_shares
 
 
-def get_stamp_duty_rate(trade_date: Optional[datetime.date] = None) -> float:
+def get_stamp_duty_rate(trade_date: datetime.date | None = None) -> float:
     if trade_date is None or trade_date >= STAMP_DUTY_CUTOFF:
         return STAMP_DUTY_POST_2023
     return STAMP_DUTY_PRE_2023
@@ -178,7 +177,7 @@ def get_stamp_duty_rate(trade_date: Optional[datetime.date] = None) -> float:
 def calculate_trade_fees(
     notional: float,
     side: str,
-    trade_date: Optional[datetime.date] = None,
+    trade_date: datetime.date | None = None,
     commission_rate: float = DEFAULT_COMMISSION_RATE,
     min_commission: float = DEFAULT_MIN_COMMISSION,
 ) -> TradeFeeBreakdown:

@@ -7,7 +7,7 @@ from datetime import date
 import os
 from pathlib import Path
 import threading
-from typing import Dict, List, Mapping, Optional, Sequence
+from collections.abc import Mapping, Sequence
 import uuid
 
 import pandas as pd
@@ -28,7 +28,7 @@ class HotLakeManager:
         self.hot_path = self.lake_dir / f"hot_eod_{self.rolling_days}d.parquet"
 
     def build_hot_lake(self, symbol_frames: Mapping[str, pd.DataFrame]) -> Path:
-        parts: List[pd.DataFrame] = []
+        parts: list[pd.DataFrame] = []
         for sym, df in symbol_frames.items():
             if df is None or df.empty:
                 continue
@@ -51,7 +51,7 @@ class HotLakeManager:
                 raise
         return self.hot_path
 
-    def load_hot_lake(self, symbols: Optional[Sequence[str]] = None) -> pd.DataFrame:
+    def load_hot_lake(self, symbols: Sequence[str] | None = None) -> pd.DataFrame:
         lock_p = self.hot_path.parent / f".{self.hot_path.name}.lock"
         with process_thread_lock(lock_p, shared=True):
             if not self.hot_path.exists():
@@ -75,7 +75,7 @@ class FreshnessSLAReport:
 class FreshnessValidator:
     """Validates hot lake date freshness against AShareTradeCalendar and writes SLA gate JSON."""
 
-    def __init__(self, calendar: Optional[AShareTradeCalendar] = None) -> None:
+    def __init__(self, calendar: AShareTradeCalendar | None = None) -> None:
         self._calendar = calendar or AShareTradeCalendar()
 
     def validate_and_write_sla(
@@ -87,13 +87,13 @@ class FreshnessValidator:
     ) -> FreshnessSLAReport:
         expected_td = self._calendar.latest_trading_day(as_of_date)
         wanted = [to_canonical_symbol(s) for s in expected_symbols]
-        stale: List[str] = []
-        missing: List[str] = []
+        stale: list[str] = []
+        missing: list[str] = []
 
         if hot_df.empty:
             missing = list(wanted)
         else:
-            latest_by_sym: Dict[str, date] = {}
+            latest_by_sym: dict[str, date] = {}
             tmp = hot_df[["symbol", "date"]].copy()
             tmp["d"] = pd.to_datetime(tmp["date"]).dt.date
             for sym, max_d in tmp.groupby("symbol")["d"].max().items():
@@ -125,7 +125,7 @@ class FreshnessValidator:
         return report
 
     @staticmethod
-    def assert_sla_green(sla_path: Path | str) -> Dict[str, object]:
+    def assert_sla_green(sla_path: Path | str) -> dict[str, object]:
         p = Path(sla_path)
         if not p.exists():
             raise DataStorageError(f"SLA gate file missing (Fail-Closed): {p}")

@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, timedelta
 import math
-from typing import Dict, Mapping, Optional, Sequence
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 import pandas as pd
@@ -32,7 +32,7 @@ class IndustryMADParams:
     industry_code: str
     medians: Mapping[str, float]
     mads: Mapping[str, float]
-    as_of_date: Optional[date] = None
+    as_of_date: date | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,8 +43,8 @@ class PITValuationSnapshot:
     report_period: date
     is_restated: bool
     market_cap_cny: float
-    pe_ttm: Optional[float]
-    pb_mrq: Optional[float]
+    pe_ttm: float | None
+    pb_mrq: float | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,7 +68,7 @@ class OhlsonValuationResult:
     window_used: int
 
 
-def _next_trading_day(d: date, calendar: Optional[TradeCalendarProtocol]) -> date:
+def _next_trading_day(d: date, calendar: TradeCalendarProtocol | None) -> date:
     if calendar is not None:
         return calendar.next_trading_day(d)
     nxt = d + timedelta(days=1)
@@ -82,14 +82,14 @@ class PITFinancialBridge:
 
     REQUIRED_COLUMNS = {"symbol", "report_period", "ann_date"}
 
-    def __init__(self, calendar: Optional[TradeCalendarProtocol] = None) -> None:
+    def __init__(self, calendar: TradeCalendarProtocol | None = None) -> None:
         self._calendar = calendar
 
     def filter_as_of(
         self,
         filings: pd.DataFrame,
         as_of_date: date,
-        symbol: Optional[str] = None,
+        symbol: str | None = None,
     ) -> pd.DataFrame:
         """Return PIT-valid filings with effective_date = next_trading_day(ann_date) <= as_of_date.
 
@@ -139,7 +139,7 @@ class PITFinancialBridge:
         symbol: str,
         as_of_date: date,
         flow_col: str,
-    ) -> Optional[float]:
+    ) -> float | None:
         """Sum the latest 4 distinct quarterly flow values available PIT as of `as_of_date`."""
         valid = self.filter_as_of(filings, as_of_date=as_of_date, symbol=symbol)
         if flow_col not in valid.columns or len(valid) < 4:
@@ -157,8 +157,8 @@ def compute_pit_pe_pb(
     as_of_date: date,
     raw_close: float,
     total_shares: float,
-    calendar: Optional[TradeCalendarProtocol] = None,
-) -> Optional[PITValuationSnapshot]:
+    calendar: TradeCalendarProtocol | None = None,
+) -> PITValuationSnapshot | None:
     """Compute PIT PE_TTM and PB_MRQ using real unadjusted market cap (`raw_close * total_shares`)."""
     if not (math.isfinite(raw_close) and raw_close > 0 and math.isfinite(total_shares) and total_shares > 0):
         raise DataContractError("raw_close and total_shares must be positive finite numbers.")
@@ -172,11 +172,11 @@ def compute_pit_pe_pb(
     market_cap = float(raw_close * total_shares)
 
     net_profit_ttm = bridge.compute_ttm_flow(filings, symbol, as_of_date, "net_profit_q")
-    pe_ttm: Optional[float] = None
+    pe_ttm: float | None = None
     if net_profit_ttm is not None and net_profit_ttm > 0:
         pe_ttm = float(market_cap / net_profit_ttm)
 
-    pb_mrq: Optional[float] = None
+    pb_mrq: float | None = None
     if "book_equity" in valid.columns and pd.notna(latest["book_equity"]):
         book_eq = float(latest["book_equity"])
         if math.isfinite(book_eq) and book_eq > 0:
@@ -217,8 +217,8 @@ class ZCNMMCalculator:
         filings: pd.DataFrame,
         symbol: str,
         as_of_date: date,
-        industry_mad: Optional[IndustryMADParams],
-        calendar: Optional[TradeCalendarProtocol] = None,
+        industry_mad: IndustryMADParams | None,
+        calendar: TradeCalendarProtocol | None = None,
     ) -> ZCNMMResult:
         canon = to_canonical_symbol(symbol)
         if industry_mad is None or (industry_mad.as_of_date is not None and industry_mad.as_of_date != as_of_date):
@@ -277,7 +277,7 @@ class ZCNMMCalculator:
             "debt_to_assets": total_liab / total_assets,
         }
 
-        z_comps: Dict[str, float] = {}
+        z_comps: dict[str, float] = {}
         z_total = 0.0
         for feat in self.FEATURES:
             if feat not in industry_mad.medians or feat not in industry_mad.mads:

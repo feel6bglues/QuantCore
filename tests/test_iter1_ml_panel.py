@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from qcore_analytics.indicators import calc_clv, wilder_atr
+from qcore_analytics.indicators import wilder_atr
 from qcore_analytics.panel_tensor import ContiguousPanelTensor, compute_panel_features_2d
 from qcore_factors.ml_alpha import PurgedMLAlphaEngine
 

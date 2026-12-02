@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import time
-from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 from scipy.stats import spearmanr
@@ -26,7 +25,7 @@ class MLAlphaReport:
     ic_std: float
     ic_ir: float
     positive_ic_ratio: float
-    feature_importance: Dict[str, float]
+    feature_importance: dict[str, float]
     fit_predict_ms: float
 
 
@@ -70,7 +69,7 @@ class PurgedMLAlphaEngine:
         retrain_every: int = 20,
         max_train_days: int = 360,
         decay_half_life: float = 90.0,
-        top_k_features: Optional[int] = None,
+        top_k_features: int | None = None,
         use_meta_labeling: bool = False,
         random_state: int = 42,
     ) -> None:
@@ -85,10 +84,10 @@ class PurgedMLAlphaEngine:
         self.use_meta_labeling = bool(use_meta_labeling)
         self.random_state = int(random_state)
 
-    def build_feature_cube(self, features: Dict[str, np.ndarray]) -> Tuple[List[str], np.ndarray]:
+    def build_feature_cube(self, features: dict[str, np.ndarray]) -> tuple[list[str], np.ndarray]:
         names = sorted(features.keys())
         normed = [cross_section_rank_zscore(features[k]) for k in names]
-        cube = np.stack(normed, axis=-1)
+        cube = np.stack([arr.astype(np.float32, copy=False) for arr in normed], axis=-1)
         return names, cube
 
     def _causal_select_features(self, x_tr: np.ndarray, y_tr: np.ndarray, f_dim: int) -> np.ndarray:
@@ -108,10 +107,10 @@ class PurgedMLAlphaEngine:
 
     def fit_predict_wfo(
         self,
-        features: Dict[str, np.ndarray],
+        features: dict[str, np.ndarray],
         fwd_returns: np.ndarray,
         model_type: str = "ridge",
-    ) -> Tuple[np.ndarray, MLAlphaReport]:
+    ) -> tuple[np.ndarray, MLAlphaReport]:
         """Run strict purged walk-forward OOS prediction; returns (T, N) OOS score matrix."""
         t0 = time.perf_counter()
         names, cube = self.build_feature_cube(features)
@@ -140,7 +139,7 @@ class PurgedMLAlphaEngine:
 
                 x_slice = cube[train_start:train_end].reshape(-1, f_dim)
                 y_slice = target_cs[train_start:train_end].reshape(-1)
-                raw_y_slice = fwd_returns[train_start:train_end].reshape(-1)
+                fwd_returns[train_start:train_end].reshape(-1)
                 valid = np.isfinite(y_slice) & (np.isfinite(x_slice).sum(axis=1) >= max(1, f_dim // 2))
 
                 if int(valid.sum()) >= 200:
@@ -220,7 +219,7 @@ class PurgedMLAlphaEngine:
                         preds = preds * (0.5 + prob)
                     oos_pred[day, row_valid] = preds
 
-        ics: List[float] = []
+        ics: list[float] = []
         for day in range(t):
             p = oos_pred[day]
             y = fwd_returns[day]

@@ -10,7 +10,6 @@ Upgrades in Iteration 3:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Tuple
 
 import numpy as np
 from scipy.stats import spearmanr
@@ -58,7 +57,7 @@ class OrthogonalDualTrackEngine:
         tech_ic_half_life: float = 30.0,
         fusion_ic_half_life: float = 45.0,
         max_fast_weight: float = 0.55,
-        qar_weight_bounds: Tuple[float, float] = (0.0, 0.75),
+        qar_weight_bounds: tuple[float, float] = (0.0, 0.75),
         vol_shock_ratio: float = 1.50,
     ) -> None:
         self.lag_days = int(lag_days)
@@ -70,7 +69,7 @@ class OrthogonalDualTrackEngine:
 
     def _daily_ic_and_spread(
         self, mat: np.ndarray, fwd: np.ndarray, valid_mask: np.ndarray | None
-    ) -> Tuple[np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray]:
         t = mat.shape[0]
         ics = np.full(t, np.nan, dtype=np.float64)
         spreads = np.full(t, np.nan, dtype=np.float64)
@@ -99,7 +98,7 @@ class OrthogonalDualTrackEngine:
         benchmark_close: np.ndarray | None = None,
         valid_mask: np.ndarray | None = None,
         fixed_qar_weight: float | None = None,
-    ) -> Tuple[np.ndarray, OrthogonalFusionReport]:
+    ) -> tuple[np.ndarray, OrthogonalFusionReport]:
         z_qar = cross_section_rank_zscore(qar_quality_score)
         z_slow = cross_section_rank_zscore(tech_slow_score)
         z_fast = cross_section_rank_zscore(tech_fast_score)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, Literal, Tuple
+from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -26,7 +26,7 @@ class CorporateActionAdjuster:
     def __init__(self, gbbq_df: pd.DataFrame) -> None:
         if gbbq_df is None or gbbq_df.empty:
             raise GbbqBaselineMissingError("GBBQ baseline is missing or empty (Fail-Closed)")
-        self._events_by_key: Dict[Tuple[str, str], pd.DataFrame] = {}
+        self._events_by_key: dict[tuple[str, str], pd.DataFrame] = {}
         df = gbbq_df.copy()
         df["date"] = pd.to_datetime(df["date"])
         if "symbol" in df.columns:
@@ -47,7 +47,7 @@ class CorporateActionAdjuster:
         for (exch, code6), grp in agg.groupby(["_exch", "_code6"]):
             self._events_by_key[(str(exch), str(code6))] = grp.reset_index(drop=True)
 
-    def _key(self, symbol: str) -> Tuple[str, str]:
+    def _key(self, symbol: str) -> tuple[str, str]:
         canon = to_canonical_symbol(symbol)
         code6, _, exch = canon.partition(".")
         return exch, code6

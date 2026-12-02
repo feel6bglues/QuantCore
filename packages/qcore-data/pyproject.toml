@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qcore-data"
-version = "2.9.2"
+version = "3.0.1"
 description = "Causal data cleaning, adj_factor validation, GBBQ adjustment, atomic Parquet lake, and TDX/AkShare adapters."
 requires-python = ">=3.11"
 dependencies = [
-    "qcore-contracts>=2.9.2",
-    "qcore-infra>=2.9.2",
+    "qcore-contracts>=2.9.4",
+    "qcore-infra>=2.9.4",
     "numpy>=1.26",
     "pandas>=2.0.0",
     "pyarrow>=14.0.0",

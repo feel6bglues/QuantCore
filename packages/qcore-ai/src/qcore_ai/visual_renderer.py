@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 from pathlib import Path
-from typing import Optional, Sequence
+from collections.abc import Sequence
 
 from qcore_contracts import GateEvidencePacket
 
@@ -27,8 +27,8 @@ class MultimodalChartRenderer:
         closes: Sequence[float],
         packet: GateEvidencePacket,
         output_png: Path | str,
-        creek_t: Optional[float] = None,
-        ice_l: Optional[float] = None,
+        creek_t: float | None = None,
+        ice_l: float | None = None,
     ) -> RenderedChart:
         import matplotlib
         matplotlib.use("Agg")

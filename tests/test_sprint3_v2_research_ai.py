@@ -27,7 +27,6 @@ from qcore_factors import (
     CPCVPBOAnalyzer,
     CrossSectionNormalizer,
     FactorWhitelistPublisher,
-    PITPanelBuilder,
     PlaceboAuditor,
 )
 from qcore_infra import PersistentKillSwitch

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
+import sys
 
 from qcore_contracts import DataStorageError, KillSwitchError
 from qcore_data import FreshnessValidator
@@ -22,6 +23,12 @@ def run_pre_market_cli(sla_path: Path | str, kill_switch_path: Path | str) -> in
 
 
 def main(argv: Sequence[str]) -> int:
+    """CLI handler expecting `[prog, sla_path, kill_switch_path]`."""
     if len(argv) < 3:
         return 2
     return run_pre_market_cli(argv[1], argv[2])
+
+
+def entry_point() -> None:
+    """Console script entry point registered under `[project.scripts]`."""
+    raise SystemExit(main(sys.argv))

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Optional, Sequence
+from collections.abc import Sequence
 
 import numpy as np
 import pandas as pd
@@ -28,8 +28,8 @@ class CrossSectionNormalizer:
     def normalize(
         self,
         values: pd.Series,
-        industry: Optional[pd.Series] = None,
-        log_mcap: Optional[pd.Series] = None,
+        industry: pd.Series | None = None,
+        log_mcap: pd.Series | None = None,
     ) -> pd.Series:
         s = pd.to_numeric(values, errors="coerce").astype(float)
         valid = s.dropna()
@@ -70,8 +70,8 @@ class CrossSectionNormalizer:
     def normalize_panel_fwl(
         self,
         factor_panel: pd.DataFrame,
-        industry: Optional[pd.Series] = None,
-        log_mcap: Optional[pd.DataFrame] = None,
+        industry: pd.Series | pd.DataFrame | None = None,
+        log_mcap: pd.DataFrame | None = None,
     ) -> pd.DataFrame:
         """Vectorized O(T*N) Frisch-Waugh-Lovell (FWL) MAD winsorization + industry/size neutralization.
 
@@ -88,22 +88,39 @@ class CrossSectionNormalizer:
         # 2. FWL Step A: industry group demeaning in O(T*N)
         size_mat = log_mcap.reindex(index=factor_panel.index, columns=factor_panel.columns).to_numpy(dtype=float, copy=True) if log_mcap is not None else None
         if industry is not None:
-            ind_aligned = industry.reindex(factor_panel.columns).astype(str).to_numpy()
-            for grp_val in np.unique(ind_aligned):
-                cols = np.flatnonzero(ind_aligned == grp_val)
-                if len(cols) == 0:
-                    continue
-                sub = mat[:, cols]
-                valid = np.isfinite(sub)
-                cnt = np.sum(valid, axis=1, keepdims=True)
-                grp_mean = np.divide(np.nansum(sub, axis=1, keepdims=True), np.maximum(cnt, 1))
-                mat[:, cols] = np.where(valid, sub - grp_mean, np.nan)
-                if size_mat is not None:
-                    ssub = size_mat[:, cols]
-                    sval = np.isfinite(ssub)
-                    scnt = np.sum(sval, axis=1, keepdims=True)
-                    smean = np.divide(np.nansum(ssub, axis=1, keepdims=True), np.maximum(scnt, 1))
-                    size_mat[:, cols] = np.where(sval, ssub - smean, np.nan)
+            if isinstance(industry, pd.DataFrame):
+                # Native 2D (T, N) time-varying PIT industry matrix demeaning in O(T * N)
+                ind_2d = industry.reindex(index=factor_panel.index, columns=factor_panel.columns).astype(str).to_numpy()
+                for grp_val in np.unique(ind_2d):
+                    gmask = ind_2d == grp_val
+                    valid = gmask & np.isfinite(mat)
+                    cnt = np.sum(valid, axis=1, keepdims=True)
+                    gsum = np.sum(np.where(valid, mat, 0.0), axis=1, keepdims=True)
+                    gmean = np.divide(gsum, np.maximum(cnt, 1))
+                    mat = np.where(valid, mat - gmean, mat)
+                    if size_mat is not None:
+                        sval = gmask & np.isfinite(size_mat)
+                        scnt = np.sum(sval, axis=1, keepdims=True)
+                        ssum = np.sum(np.where(sval, size_mat, 0.0), axis=1, keepdims=True)
+                        smean = np.divide(ssum, np.maximum(scnt, 1))
+                        size_mat = np.where(sval, size_mat - smean, size_mat)
+            else:
+                ind_aligned = industry.reindex(factor_panel.columns).astype(str).to_numpy()
+                for grp_val in np.unique(ind_aligned):
+                    cols = np.flatnonzero(ind_aligned == grp_val)
+                    if len(cols) == 0:
+                        continue
+                    sub = mat[:, cols]
+                    valid = np.isfinite(sub)
+                    cnt = np.sum(valid, axis=1, keepdims=True)
+                    grp_mean = np.divide(np.nansum(sub, axis=1, keepdims=True), np.maximum(cnt, 1))
+                    mat[:, cols] = np.where(valid, sub - grp_mean, np.nan)
+                    if size_mat is not None:
+                        ssub = size_mat[:, cols]
+                        sval = np.isfinite(ssub)
+                        scnt = np.sum(sval, axis=1, keepdims=True)
+                        smean = np.divide(np.nansum(ssub, axis=1, keepdims=True), np.maximum(scnt, 1))
+                        size_mat[:, cols] = np.where(sval, ssub - smean, np.nan)
         else:
             row_mean = np.nanmean(mat, axis=1, keepdims=True)
             mat = mat - row_mean
@@ -235,10 +252,10 @@ class NestedRegimeCalibrator:
             val_end = int(fold_edges[k + 1])
 
             x_tr, y_tr, reg_tr = x[:train_end], y[:train_end], reg[:train_end]
-            x_va, reg_va = x[val_start:val_end], reg[val_start:val_end]
+            _x_va, reg_va = x[val_start:val_end], reg[val_start:val_end]
 
             # Fit per-regime ridge slope & intercept strictly on past folds
-            params: Dict[str, tuple[float, float]] = {}
+            params: dict[str, tuple[float, float]] = {}
             global_valid = np.isfinite(x_tr) & np.isfinite(y_tr)
             g_slope, g_inter = self._fit_ridge_1d(x_tr[global_valid], y_tr[global_valid])
 

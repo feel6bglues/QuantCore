@@ -24,6 +24,17 @@ from .risk_and_sizing import (
     PositionSizer,
     PreTradeComplianceEngine,
 )
+from .rebalancer import HysteresisRebalancer, RebalanceDecision
+from .regime_gate import MarketRegimeVolatilityGate, RegimeGateDecision
+from .dynamic_risk import (
+    DynamicRiskController,
+    DynamicRiskDecision,
+    MultiTierRiskParityAllocator,
+    TierAllocationResult,
+    compute_survival_mask,
+    diversify_weights_by_correlation,
+)
+from .shadow_runner import ShadowDaySummary, ShadowTradingSession
 
 __all__ = [
     "UnifiedSignalArbitrator",
@@ -56,8 +67,16 @@ __all__ = [
     "PositionLot",
     "ClearingResult",
     "DailyClearingHouse",
+    "HysteresisRebalancer",
+    "RebalanceDecision",
+    "MarketRegimeVolatilityGate",
+    "RegimeGateDecision",
+    "DynamicRiskController",
+    "DynamicRiskDecision",
+    "MultiTierRiskParityAllocator",
+    "TierAllocationResult",
+    "compute_survival_mask",
+    "diversify_weights_by_correlation",
+    "ShadowDaySummary",
+    "ShadowTradingSession",
 ]
-
-from .rebalancer import HysteresisRebalancer, RebalanceDecision
-from .regime_gate import MarketRegimeVolatilityGate, RegimeGateDecision
-from .dynamic_risk import DynamicRiskController, DynamicRiskDecision, diversify_weights_by_correlation

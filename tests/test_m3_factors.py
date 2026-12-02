@@ -177,7 +177,7 @@ class TestM3PITFundamentals(unittest.TestCase):
             eps_pert[i] = 999.0
         pert = model.evaluate_series(bv, eps_pert, px, dates, "600519.SH")
 
-        for a, b in zip(base[:-3], pert[:-3]):
+        for a, b in zip(base[:-3], pert[:-3], strict=False):
             self.assertAlmostEqual(a.intrinsic_value_per_share, b.intrinsic_value_per_share, places=12)
 
 

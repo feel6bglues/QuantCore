@@ -11,7 +11,7 @@ Fixes all dual-repo indicator discrepancies:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, Tuple
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -19,16 +19,16 @@ import pandas as pd
 
 def wilder_atr(high: np.ndarray, low: np.ndarray, close: np.ndarray, period: int = 14) -> np.ndarray:
     h = np.asarray(high, dtype=np.float64)
-    l = np.asarray(low, dtype=np.float64)
+    lo = np.asarray(low, dtype=np.float64)
     c = np.asarray(close, dtype=np.float64)
     n = len(c)
     if n == 0:
         return np.array([], dtype=np.float64)
     tr = np.empty(n, dtype=np.float64)
-    tr[0] = h[0] - l[0]
+    tr[0] = h[0] - lo[0]
     if n > 1:
         prev_c = c[:-1]
-        tr[1:] = np.maximum(h[1:] - l[1:], np.maximum(np.abs(h[1:] - prev_c), np.abs(l[1:] - prev_c)))
+        tr[1:] = np.maximum(h[1:] - lo[1:], np.maximum(np.abs(h[1:] - prev_c), np.abs(lo[1:] - prev_c)))
     atr = np.empty(n, dtype=np.float64)
     alpha = 1.0 / float(period)
     atr[0] = tr[0]
@@ -55,7 +55,7 @@ def calc_macd(
     fast: int = 12,
     slow: int = 26,
     signal: int = 9,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     ema_fast = calc_ema(close, fast)
     ema_slow = calc_ema(close, slow)
     dif = ema_fast - ema_slow
@@ -93,7 +93,7 @@ def calc_bollinger(
     close: np.ndarray,
     window: int = 20,
     num_std: float = 2.0,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     s = pd.Series(np.asarray(close, dtype=np.float64))
     mid = s.rolling(window=window, min_periods=1).mean().to_numpy()
     std = s.rolling(window=window, min_periods=1).std(ddof=0).fillna(0.0).to_numpy()
@@ -114,18 +114,18 @@ def calc_vr(volume: np.ndarray, window: int = 10, exclude_current: bool = False)
 
 
 def calc_clv(high: np.ndarray, low: np.ndarray, close: np.ndarray) -> np.ndarray:
-    """Close Location Value in [0, 1]; fixes limit-up flat bars (h == l -> 1.0 if up else 0.0)."""
+    """Close Location Value in [0, 1]; fixes limit-up flat bars (h == lo -> 1.0 if up else 0.0)."""
     h = np.asarray(high, dtype=np.float64)
-    l = np.asarray(low, dtype=np.float64)
+    lo = np.asarray(low, dtype=np.float64)
     c = np.asarray(close, dtype=np.float64)
-    span = h - l
+    span = h - lo
     prev_c = np.empty_like(c)
     if len(c) > 0:
         prev_c[0] = c[0]
         if len(c) > 1:
             prev_c[1:] = c[:-1]
     flat_val = np.where(c >= prev_c, 1.0, 0.0)
-    return np.where(span > 1e-9, np.clip((c - l) / np.maximum(span, 1e-9), 0.0, 1.0), flat_val)
+    return np.where(span > 1e-9, np.clip((c - lo) / np.maximum(span, 1e-9), 0.0, 1.0), flat_val)
 
 
 def calc_market_entropy(
@@ -186,7 +186,7 @@ class IncrementalIndicatorState:
     prev_close: float = 0.0
     initialized: bool = False
 
-    def update(self, high: float, low: float, close: float) -> Dict[str, float]:
+    def update(self, high: float, low: float, close: float) -> dict[str, float]:
         if not self.initialized:
             self.ema_fast = close
             self.ema_slow = close
@@ -214,19 +214,19 @@ class IncrementalIndicatorState:
         return {"dif": dif, "dea": self.dea, "macd_hist": hist, "atr_14": self.atr}
 
 
-def compute_fast_indicators(df: pd.DataFrame) -> Dict[str, Any]:
+def compute_fast_indicators(df: pd.DataFrame) -> dict[str, Any]:
     """Compute full fast-track latest indicator snapshot from a cleaned OHLCV DataFrame."""
     h = df["high"].to_numpy(dtype=np.float64)
-    l = df["low"].to_numpy(dtype=np.float64)
+    lo = df["low"].to_numpy(dtype=np.float64)
     c = df["close"].to_numpy(dtype=np.float64)
     v = df["adj_volume"].to_numpy(dtype=np.float64) if "adj_volume" in df.columns else df["volume"].to_numpy(dtype=np.float64)
 
-    atr14 = wilder_atr(h, l, c, 14)
+    atr14 = wilder_atr(h, lo, c, 14)
     dif, dea, hist = calc_macd(c)
     rsi14 = calc_rsi_wilder(c, 14)
     mid, upper, lower, bpos = calc_bollinger(c, 20)
     vr10 = calc_vr(v, 10, exclude_current=False)
-    clv_arr = calc_clv(h, l, c)
+    clv_arr = calc_clv(h, lo, c)
     ent = calc_market_entropy(c, 20)
     ma20 = float(pd.Series(c).rolling(20, min_periods=1).mean().iloc[-1])
     ma60 = float(pd.Series(c).rolling(60, min_periods=1).mean().iloc[-1])

@@ -5,14 +5,12 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import threading
-from typing import Optional
 import uuid
 
 import pandas as pd
 
 from qcore_contracts.exceptions import DataStorageError
 from qcore_contracts.symbol import to_canonical_symbol
-from qcore_infra.error_handling import handle_errors
 from qcore_infra.locks import process_thread_lock
 
 

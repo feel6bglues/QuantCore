@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import functools
 import logging
-from typing import Any, Callable, Optional, Tuple, Type
+from typing import Any
+from collections.abc import Callable
 
 from qcore_contracts.logging_utils import get_logger
 
@@ -13,9 +14,9 @@ _logger = get_logger("qcore_infra.error_handling")
 
 
 def handle_errors(
-    *exceptions: Type[BaseException],
+    *exceptions: type[BaseException],
     default_return: Any = None,
-    default_factory: Optional[Callable[[], Any]] = None,
+    default_factory: Callable[[], Any] | None = None,
     log_level: int = logging.ERROR,
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Catch declared exceptions and return a fresh default (forbids mutable default_return)."""
@@ -24,7 +25,7 @@ def handle_errors(
             f"Mutable default_return of type {type(default_return).__name__} is forbidden; "
             "pass default_factory=... instead."
         )
-    caught: Tuple[Type[BaseException], ...] = exceptions or (RuntimeError,)
+    caught: tuple[type[BaseException], ...] = exceptions or (RuntimeError,)
 
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         @functools.wraps(func)

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import numpy as np
 import pandas as pd
@@ -11,7 +11,7 @@ import pandas as pd
 from qcore_ai.harness_bridge import EvidenceCache, ReadOnlyToolHarness
 from qcore_ai.visual_renderer import MultimodalChartRenderer
 from qcore_contracts import DeterministicGateVerdict, FundamentalFactorSnapshot, GateEvidencePacket, TechnicalGateSnapshot
-from qcore_data.adapters import AkShareLiveAdapter, DualSourceMarketAdapter, TdxTcpAdapter
+from qcore_data.adapters import DualSourceMarketAdapter
 from qcore_data.tdxdata_adapter import (
     HAConnectionPool,
     ServerNode,
@@ -101,7 +101,7 @@ class TestV291TdxDataAdaptersAndCoverage(unittest.TestCase):
                 ),
             )
             renderer = MultimodalChartRenderer()
-            rendered = renderer.render_packet_chart(
+            renderer.render_packet_chart(
                 dates=dates, closes=closes, packet=pkt, output_png=out_png, creek_t=12.0, ice_l=10.0
             )
             self.assertTrue(out_png.exists())

@@ -14,11 +14,13 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import date
+import logging
 import socket
 import struct
 import threading
 import time
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 import pandas as pd
 
@@ -26,6 +28,8 @@ from qcore_contracts import to_canonical_symbol
 
 from .cleaner import DataCleaner
 from .validator import DataValidator
+
+logger = logging.getLogger(__name__)
 
 FREQ_TO_CATEGORY: dict[str, int] = {
     "day": 9,
@@ -164,7 +168,7 @@ class TdxDataFastAdapter:
     def _create_client(self, host: str, port: int) -> Any:
         if self._client_factory is not None:
             return self._client_factory(host, port, self._timeout)
-        from tdxdata.client import TdxClient  # type: ignore[import-not-found]
+        from tdxdata.client import TdxClient
 
         return TdxClient(host=host, port=port, timeout=self._timeout)
 
@@ -220,6 +224,6 @@ class TdxDataFastAdapter:
                 if client is not None and hasattr(client, "close"):
                     try:
                         client.close()
-                    except Exception:
-                        pass
+                    except Exception as close_err:
+                        logger.debug('Ignoring TDX client close error: %s', close_err)
         raise ConnectionError(f"TdxDataFastAdapter failed on all pool nodes for {canon}: {last_err}")

@@ -9,7 +9,7 @@ Enforces QuantCore Day-1 invariants:
 from __future__ import annotations
 
 from datetime import date
-from typing import Dict, List, Optional, Sequence
+from collections.abc import Sequence
 
 import pandas as pd
 
@@ -63,8 +63,8 @@ class TdxTcpAdapter:
         self._validator = DataValidator()
 
     def fetch_daily_raw(self, symbol: str, start_date: date, end_date: date) -> pd.DataFrame:
-        from pytdx.config.hosts import hq_hosts  # type: ignore[import-not-found]
-        from pytdx.hq import TdxHq_API  # type: ignore[import-not-found]
+        from pytdx.config.hosts import hq_hosts
+        from pytdx.hq import TdxHq_API
 
         canon = to_canonical_symbol(symbol)
         code6, _, exch = canon.partition(".")
@@ -104,22 +104,22 @@ class TdxTcpAdapter:
 class DualSourceMarketAdapter:
     """Primary + Fallback batch fetcher returning explicit `BatchFetchResult`."""
 
-    def __init__(self, primary: object, fallback: Optional[object] = None, tertiary: Optional[object] = None) -> None:
+    def __init__(self, primary: object, fallback: object | None = None, tertiary: object | None = None) -> None:
         self._primary = primary
         self._fallback = fallback
         self._tertiary = tertiary
 
     @classmethod
-    def build_default_failover(cls) -> 'DualSourceMarketAdapter':
+    def build_default_failover(cls) -> DualSourceMarketAdapter:
         from .tdxdata_adapter import TdxDataFastAdapter
         return cls(primary=TdxDataFastAdapter(), fallback=TdxTcpAdapter(), tertiary=AkShareLiveAdapter())
 
     def fetch_batch(self, symbols: Sequence[str], start_date: date, end_date: date) -> BatchFetchResult:
-        data: Dict[str, pd.DataFrame] = {}
-        failed: List[str] = []
+        data: dict[str, pd.DataFrame] = {}
+        failed: list[str] = []
         for raw_sym in symbols:
             canon = to_canonical_symbol(raw_sym)
-            fetched: Optional[pd.DataFrame] = None
+            fetched: pd.DataFrame | None = None
             for adapter in (self._primary, self._fallback, self._tertiary):
                 if adapter is None:
                     continue

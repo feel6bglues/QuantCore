@@ -6,17 +6,17 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import threading
-from typing import Dict, Iterator, Tuple
+from collections.abc import Iterator
 import weakref
 
 try:
-    import fcntl  # type: ignore[import-not-found]
+    import fcntl
 except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None  # type: ignore[assignment]
-    import msvcrt  # type: ignore[import-not-found]
+    import msvcrt
 
 _REGISTRY_GUARD = threading.Lock()
-_THREAD_LOCKS: "weakref.WeakValueDictionary[str, threading.RLock]" = weakref.WeakValueDictionary()
+_THREAD_LOCKS: weakref.WeakValueDictionary[str, threading.RLock] = weakref.WeakValueDictionary()
 _TLS = threading.local()
 
 
@@ -29,7 +29,7 @@ def _get_thread_lock(key: str) -> threading.RLock:
         return lock
 
 
-def _tls_held() -> Dict[str, list]:
+def _tls_held() -> dict[str, list]:
     held = getattr(_TLS, "held", None)
     if held is None:
         held = {}

@@ -15,7 +15,8 @@ from dataclasses import dataclass
 import datetime
 import math
 import re
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any
+from collections.abc import Mapping
 
 from qcore_contracts import GateEvidencePacket
 
@@ -30,7 +31,7 @@ _IMPLICIT_BULLISH_PATTERNS = (
     re.compile(r"(?:强烈推荐|积极看多|果断买入|重仓介入)"),
 )
 
-_METRIC_ALIASES: Dict[str, str] = {
+_METRIC_ALIASES: dict[str, str] = {
     "市盈率": "pe_ttm",
     "动态市盈率": "pe_ttm",
     "市盈率(ttm)": "pe_ttm",
@@ -72,7 +73,7 @@ class LintResult:
     passed: bool
     status: str  # "PASSED" | "LINT_BLOCKED"
     evidence_sha256: str
-    violations: Tuple[str, ...] = ()
+    violations: tuple[str, ...] = ()
 
 
 def _normalize_key(raw_key: str) -> str:
@@ -86,7 +87,7 @@ def _normalize_key(raw_key: str) -> str:
     return cleaned
 
 
-def _scale_value(val: float, unit: Optional[str], expected: Optional[float] = None) -> float:
+def _scale_value(val: float, unit: str | None, expected: float | None = None) -> float:
     if not unit:
         return val
     if unit == "%":
@@ -101,9 +102,9 @@ def _scale_value(val: float, unit: Optional[str], expected: Optional[float] = No
     return val  # "倍"
 
 
-def _flatten_packet_numbers(packet: GateEvidencePacket) -> Dict[str, float]:
+def _flatten_packet_numbers(packet: GateEvidencePacket) -> dict[str, float]:
     """Extract canonical numeric ground-truth dictionary including forensics & engines."""
-    truth: Dict[str, float] = {}
+    truth: dict[str, float] = {}
     truth["close"] = float(packet.technical_pre_gate.close)
     truth["score"] = float(packet.deterministic_gate_verdict.score)
     if packet.deterministic_gate_verdict.stop_loss_anchor is not None:
@@ -134,9 +135,9 @@ def _flatten_packet_numbers(packet: GateEvidencePacket) -> Dict[str, float]:
     return truth
 
 
-def _extract_reported_numbers(report_text: str) -> List[Tuple[str, float, Optional[str], str]]:
+def _extract_reported_numbers(report_text: str) -> list[tuple[str, float, str | None, str]]:
     """Parse numeric claims from arbitrary-column Markdown tables, ASCII KV, and Chinese prose."""
-    claims: List[Tuple[str, float, Optional[str], str]] = []
+    claims: list[tuple[str, float, str | None, str]] = []
 
     # 1. Arbitrary-column Markdown tables: scan adjacent (label_cell, value_cell) pairs on every row
     for line in report_text.splitlines():
@@ -189,9 +190,9 @@ class HallucinationGuard:
         packet: GateEvidencePacket,
         report_text: str,
         recommended_action: str,
-        reported_metrics: Optional[Mapping[str, Any]] = None,
+        reported_metrics: Mapping[str, Any] | None = None,
     ) -> LintResult:
-        violations: List[str] = []
+        violations: list[str] = []
         sha = packet.compute_sha256()
 
         # 1. PIT announce_date < as_of_date check

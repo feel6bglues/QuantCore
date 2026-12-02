@@ -12,11 +12,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
-from enum import Enum
+from enum import StrEnum
 import sqlite3
 import time
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional
+from collections.abc import Mapping
 
 from qcore_contracts import (
     calculate_trade_fees,
@@ -28,7 +28,7 @@ from qcore_contracts import (
 from qcore_infra import PersistentKillSwitch
 
 
-class OrderStatus(str, Enum):
+class OrderStatus(StrEnum):
     PENDING_NEW = "PENDING_NEW"
     OPEN = "OPEN"
     PARTIALLY_FILLED = "PARTIALLY_FILLED"
@@ -117,12 +117,12 @@ class SQLiteOrderLedger:
                 ),
             )
 
-    def get_order(self, order_id: str) -> Optional[LiveOrder]:
+    def get_order(self, order_id: str) -> LiveOrder | None:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,)).fetchone()
         return self._row_to_order(row) if row else None
 
-    def list_open_orders(self) -> List[LiveOrder]:
+    def list_open_orders(self) -> list[LiveOrder]:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM orders WHERE status IN ('PENDING_NEW', 'OPEN', 'PARTIALLY_FILLED', 'PENDING_CANCEL')"
@@ -157,7 +157,7 @@ class PaperBrokerGateway:
         initial_cash: float,
         trade_date: date,
         ledger: SQLiteOrderLedger,
-        kill_switch: Optional[PersistentKillSwitch] = None,
+        kill_switch: PersistentKillSwitch | None = None,
     ) -> None:
         self.cash = float(initial_cash)
         self.initial_nav = float(initial_cash)
@@ -165,8 +165,8 @@ class PaperBrokerGateway:
         self.trade_date = trade_date
         self.ledger = ledger
         self.kill_switch = kill_switch
-        self._positions: Dict[str, BrokerPosition] = {}
-        self._frozen_cash: Dict[str, float] = {}
+        self._positions: dict[str, BrokerPosition] = {}
+        self._frozen_cash: dict[str, float] = {}
 
     def submit_order(
         self,
@@ -176,11 +176,11 @@ class PaperBrokerGateway:
         shares: int,
         limit_price: float,
         *,
-        ref_price: Optional[float] = None,
-        prev_close: Optional[float] = None,
+        ref_price: float | None = None,
+        prev_close: float | None = None,
         tag: str = "",
         fill_ratio: float = 1.0,
-        now_epoch: Optional[float] = None,
+        now_epoch: float | None = None,
     ) -> LiveOrder:
         now = float(now_epoch if now_epoch is not None else time.time())
         canon = to_canonical_symbol(symbol)
@@ -269,7 +269,7 @@ class PaperBrokerGateway:
         self.ledger.upsert_order(ord_rec)
         return ord_rec
 
-    def cancel_order(self, order_id: str, now_epoch: Optional[float] = None) -> LiveOrder:
+    def cancel_order(self, order_id: str, now_epoch: float | None = None) -> LiveOrder:
         """Async-safe cancellation: never double-credits if order already FILLED/CANCELLED."""
         now = float(now_epoch if now_epoch is not None else time.time())
         cur = self.ledger.get_order(order_id)
@@ -288,13 +288,13 @@ class PaperBrokerGateway:
         self.ledger.upsert_order(updated)
         return updated
 
-    def query_order(self, order_id: str) -> Optional[LiveOrder]:
+    def query_order(self, order_id: str) -> LiveOrder | None:
         return self.ledger.get_order(order_id)
 
-    def query_positions(self) -> Dict[str, int]:
+    def query_positions(self) -> dict[str, int]:
         return {sym: pos.total_shares for sym, pos in self._positions.items()}
 
-    def query_account(self, mark_prices: Optional[Mapping[str, float]] = None) -> Dict[str, float]:
+    def query_account(self, mark_prices: Mapping[str, float] | None = None) -> dict[str, float]:
         mkt_val = 0.0
         for sym, pos in self._positions.items():
             px = float(mark_prices[sym]) if (mark_prices and sym in mark_prices) else pos.avg_cost

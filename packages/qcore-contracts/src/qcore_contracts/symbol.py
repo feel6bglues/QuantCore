@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from enum import Enum
-from typing import Literal, Tuple
+from enum import StrEnum
+from typing import Literal
 
 AssetType = Literal["auto", "stock", "index"]
 
 
-class BoardType(str, Enum):
+class BoardType(StrEnum):
     MAIN = "main"
     GEM = "gem"      # 创业板 300/301/302
     STAR = "star"    # 科创板 688/689
@@ -22,7 +22,7 @@ _SH_PREFIXES = ("60", "68", "90")
 _SZ_PREFIXES = ("00", "30", "39")
 
 
-def _extract_market_and_code(symbol: str, asset_type: AssetType = "auto") -> Tuple[str, str]:
+def _extract_market_and_code(symbol: str, asset_type: AssetType = "auto") -> tuple[str, str]:
     raw = str(symbol or "").strip().upper()
     if not raw:
         raise ValueError("Empty symbol cannot be normalized")
@@ -72,7 +72,7 @@ def to_canonical_symbol(symbol: str, asset_type: AssetType = "auto") -> str:
     return f"{code}.{exch}"
 
 
-def to_tdx_prefix(symbol: str, asset_type: AssetType = "auto") -> Tuple[str, str]:
+def to_tdx_prefix(symbol: str, asset_type: AssetType = "auto") -> tuple[str, str]:
     """Return `(lowercase_prefixed_symbol, bare_6_digit_code)`, e.g. `('sh600519', '600519')`."""
     exch, code = _extract_market_and_code(symbol, asset_type=asset_type)
     return f"{exch.lower()}{code}", code

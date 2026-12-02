@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Sequence
+from collections.abc import Sequence
 
 from qcore_contracts import CandidateSignal, TradingSignal, to_canonical_symbol
 
