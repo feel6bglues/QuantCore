@@ -16,10 +16,12 @@ from dataclasses import dataclass
 from datetime import date
 import logging
 import queue
+import re
 import socket
 import struct
 import threading
 import time
+from pathlib import Path
 from typing import Any
 from collections.abc import Callable, Sequence
 
@@ -55,6 +57,47 @@ DEFAULT_TDX_NODES: tuple[tuple[str, str, int], ...] = (
 )
 
 
+def load_tdx_nodes_from_cfg(cfg_path: str | Path) -> list[ServerNode]:
+    """Parse a TDX `connect.cfg` `[HQHOST]` block into `ServerNode`s (the Wyckoff IP pool).
+
+    `connect.cfg` is a GBK-encoded Windows-INI written by the Tongdaxin terminal. The `[HQHOST]`
+    section holds the real-time quote hosts as `HostName01`/`IPAddress01`/`Port01` triplets
+    indexed by a shared numeric suffix (so `HostName10` pairs with `IPAddress10`, NOT `HostName1`).
+    This mirrors the reference Wyckoff `connection_pool._load_from_cfg`: only the quote block
+    (`[HQHOST]`, port 7709) is taken — `[DSHOST]` is a different service (port 7721) QuantCore
+    does not use — and IPv6 addresses are skipped because the wire client connects over IPv4.
+
+    Returns nodes in ascending index order; empty list if the file/section is absent or malformed.
+    """
+    path = Path(cfg_path)
+    if not path.exists():
+        return []
+    text = path.read_text(encoding="gbk", errors="ignore")
+    hq_block = re.search(r"\[HQHOST\](.*?)(?=\n\[|\Z)", text, re.S)
+    if not hq_block:
+        return []
+    block = hq_block.group(1)
+    # Collect HostName{N} / IPAddress{N} / Port{N} keyed by their shared index suffix.
+    by_idx: dict[str, dict[str, str]] = {}
+    for key_prefix, field in (("HostName", "name"), ("IPAddress", "host"), ("Port", "port")):
+        for idx, val in re.findall(rf"{key_prefix}(\d+)=([^\r\n]+)", block):
+            by_idx.setdefault(idx, {})[field] = val.strip()
+    nodes: list[ServerNode] = []
+    for idx in sorted(by_idx, key=int):
+        entry = by_idx[idx]
+        host = entry.get("host", "")
+        port_s = entry.get("port", "")
+        name = entry.get("name", f"HQ-{idx}")
+        # Skip blanks and IPv6 literals (Wyckoff parity) — wire client is IPv4.
+        if not host or not port_s or ":" in host:
+            continue
+        try:
+            nodes.append(ServerNode(name=name, host=host, port=int(port_s)))
+        except ValueError:
+            continue
+    return nodes
+
+
 @dataclass(slots=True)
 class ServerNode:
     name: str
@@ -71,14 +114,20 @@ class HAConnectionPool:
         self,
         nodes: list[ServerNode] | None = None,
         probe_timeout_sec: float = 0.5,
+        cfg_path: str | Path | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._probe_timeout = float(probe_timeout_sec)
-        self._nodes: list[ServerNode] = (
-            list(nodes)
-            if nodes is not None
-            else [ServerNode(n, h, p) for n, h, p in DEFAULT_TDX_NODES]
-        )
+        if nodes is not None:
+            self._nodes: list[ServerNode] = list(nodes)
+        elif cfg_path is not None:
+            # Config-driven pool (Wyckoff parity): the real quote IP pool from a TDX
+            # `connect.cfg`, giving production 10+ nodes to shard across. Falls back to the
+            # hardcoded defaults when the file is missing or yields nothing.
+            cfg_nodes = load_tdx_nodes_from_cfg(cfg_path)
+            self._nodes = cfg_nodes or [ServerNode(n, h, p) for n, h, p in DEFAULT_TDX_NODES]
+        else:
+            self._nodes = [ServerNode(n, h, p) for n, h, p in DEFAULT_TDX_NODES]
 
     def probe_all(self, max_workers: int = 6) -> list[ServerNode]:
         """Concurrently TCP-probe all configured TDX nodes and sort by latency."""

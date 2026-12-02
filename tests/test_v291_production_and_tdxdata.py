@@ -19,6 +19,7 @@ from qcore_data.tdxdata_adapter import (
     UniverseTdxPool,
     assemble_reverse_pages,
     fast_recv_tdx_frame,
+    load_tdx_nodes_from_cfg,
     parse_index_bar_tail,
     parse_index_bars_response,
 )
@@ -362,6 +363,83 @@ class TestV291TdxDataAdaptersAndCoverage(unittest.TestCase):
         out2 = universe2.fetch_universe_daily(["000001.SZ"], date(2026, 11, 1), date(2026, 12, 1))
         self.assertTrue(out2["000001.SZ"].empty, "persistently-failing symbol -> empty frame")
         self.assertEqual(state2["calls"], 3, "1 initial + 2 retries before giving up")
+
+    def test_load_tdx_nodes_from_cfg_parses_hqhost_and_skips_ipv6(self):
+        """`load_tdx_nodes_from_cfg` parses `[HQHOST]` triplets by shared index suffix, skips IPv6.
+
+        Locks the config-driven node pool: `HostName{N}`/`IPAddress{N}`/`Port{N}` are paired by
+        their shared numeric suffix (so `HostName10` pairs with `IPAddress10`, not `HostName1`),
+        IPv6 literals are dropped (wire client is IPv4), and only `[HQHOST]` (port 7709 quotes)
+        is read — `[DSHOST]` (7721) is a different service QuantCore does not use.
+        """
+        import tempfile
+        cfg_text = (
+            "[HQHOST]\n"
+            "HostNum=3\n"
+            "HostName01=东方证券行情主站\n"
+            "IPAddress01=tdxhq.dfzq.com.cn\n"
+            "Weight01=80\n"
+            "Port01=7709\n"
+            "HostName02=东方证券IPv6移动\n"
+            "IPAddress02=2409:871e:8f01:2031:192:168:166:12\n"  # IPv6 -> must be skipped
+            "Port02=7709\n"
+            "HostName03=东方证券金桥电信\n"
+            "IPAddress03=101.230.66.1\n"
+            "Port03=7709\n"
+            # index-10 must pair with IPAddress10, NOT be confused with index-1
+            "HostName10=东方证券东莞联通\n"
+            "IPAddress10=221.4.142.184\n"
+            "Port10=7709\n"
+            "[DSHOST]\n"
+            "HostName01=资讯节点\n"
+            "IPAddress01=101.230.66.2\n"
+            "Port01=7721\n"
+        )
+        with tempfile.NamedTemporaryFile("w", suffix=".cfg", delete=False, encoding="gbk") as fh:
+            fh.write(cfg_text)
+            cfg_path = Path(fh.name)
+        try:
+            nodes = load_tdx_nodes_from_cfg(cfg_path)
+        finally:
+            cfg_path.unlink()
+        hosts = [n.host for n in nodes]
+        # IPv6 (idx 02) skipped; the domain (idx 01) + idx 03 + idx 10 survive.
+        self.assertEqual(hosts, ["tdxhq.dfzq.com.cn", "101.230.66.1", "221.4.142.184"])
+        # Index suffix pairing is correct (idx 10 not merged into idx 1).
+        self.assertEqual(nodes[2].name, "东方证券东莞联通")
+        self.assertTrue(all(n.port == 7709 for n in nodes), "only HQ (7709) nodes, no DSHOST (7721)")
+
+    def test_ha_pool_loads_nodes_from_connect_cfg_with_fallback(self):
+        """`HAConnectionPool(cfg_path=...)` uses the cfg IPs; falls back to defaults if cfg is empty."""
+        import tempfile
+        # (a) A cfg with one real IPv4 host -> pool uses it.
+        cfg_text = "[HQHOST]\nHostName01=A\nIPAddress01=10.0.0.9\nPort01=7709\n"
+        with tempfile.NamedTemporaryFile("w", suffix=".cfg", delete=False, encoding="gbk") as fh:
+            fh.write(cfg_text)
+            cfg_path = Path(fh.name)
+        try:
+            pool = HAConnectionPool(cfg_path=cfg_path)
+            hosts = [n.host for n in pool.get_ordered_nodes()]
+            self.assertEqual(hosts, ["10.0.0.9"])
+        finally:
+            cfg_path.unlink()
+        # (b) A missing cfg -> falls back to the hardcoded DEFAULT_TDX_NODES (non-empty).
+        fallback = HAConnectionPool(cfg_path=Path("/nonexistent/connect.cfg"))
+        self.assertGreater(len(fallback.get_ordered_nodes()), 0)
+
+    def test_load_tdx_nodes_from_real_wyckoff_connect_cfg(self):
+        """If the real Wyckoff `connect.cfg` is present, parse it into >=5 IPv4 quote nodes.
+
+        This is the actual production IP pool the sync script shards across. Skipped (not failed)
+        when the Wyckoff checkout isn't present, so the test is portable.
+        """
+        real_cfg = Path("/home/james/Documents/Project/wyckoff/connect.cfg")
+        if not real_cfg.exists():
+            self.skipTest("Wyckoff connect.cfg not present in this environment")
+        nodes = load_tdx_nodes_from_cfg(real_cfg)
+        self.assertGreaterEqual(len(nodes), 5, f"expected the 10-host 东方证券 pool, got {len(nodes)}")
+        self.assertTrue(all(":" not in n.host for n in nodes), "no IPv6 literals should survive")
+        self.assertTrue(all(n.port == 7709 for n in nodes))
 
     def test_visual_renderer_and_harness_bridge_coverage(self):
         with tempfile.TemporaryDirectory() as tmp:

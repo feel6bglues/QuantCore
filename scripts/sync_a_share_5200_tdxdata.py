@@ -84,6 +84,7 @@ def sync_universe(
     workers: int,
     sla_min_ratio: float = 0.95,
     dry_run: bool = False,
+    connect_cfg: Path | None = None,
 ) -> int:
     lake_dir.mkdir(parents=True, exist_ok=True)
     sla_path = lake_dir / "pre_market_sla.json"
@@ -104,8 +105,11 @@ def sync_universe(
         print(f"[DRY-RUN] Wrote GREEN SLA to {sla_path}", flush=True)
         return 0
 
-    pool = HAConnectionPool(probe_timeout_sec=0.8)
-    probed = pool.probe_all(max_workers=6)
+    # Config-driven node pool: load the real quote IP pool from a TDX `connect.cfg` (Wyckoff's
+    # 东方证券 hosts) so production has 10+ nodes to shard across; falls back to the hardcoded
+    # defaults when no cfg is supplied or it yields nothing.
+    pool = HAConnectionPool(probe_timeout_sec=0.8, cfg_path=connect_cfg)
+    probed = pool.probe_all(max_workers=8)
     healthy_nodes = [n for n in probed if n.failures == 0]
     print(f"[TDX Pool] Healthy TCP 7709 nodes: {len(healthy_nodes)}/{len(probed)}", flush=True)
 
@@ -203,6 +207,12 @@ def main() -> int:
     parser.add_argument("--start-date", type=str, default="2004-01-01")
     parser.add_argument("--end-date", type=str, default=date.today().isoformat())
     parser.add_argument("--workers", type=int, default=12)
+    parser.add_argument(
+        "--connect-cfg",
+        type=Path,
+        default=None,
+        help="Path to a TDX connect.cfg whose [HQHOST] IPs form the quote node pool (Wyckoff's 东方证券 hosts).",
+    )
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     return sync_universe(
@@ -212,6 +222,7 @@ def main() -> int:
         end_date=date.fromisoformat(args.end_date),
         workers=args.workers,
         dry_run=args.dry_run,
+        connect_cfg=args.connect_cfg,
     )
 
 

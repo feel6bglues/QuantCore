@@ -5,7 +5,13 @@ from .hot_lake import FreshnessSLAReport, FreshnessValidator, HotLakeManager
 from .mootdx_financial import fetch_quarterly_financials
 from .pit_metadata import PITInterval, PITIntervalStore
 from .storage import LakeStorageManager
-from .tdxdata_adapter import HAConnectionPool, ServerNode, TdxDataFastAdapter, UniverseTdxPool
+from .tdxdata_adapter import (
+    HAConnectionPool,
+    ServerNode,
+    TdxDataFastAdapter,
+    UniverseTdxPool,
+    load_tdx_nodes_from_cfg,
+)
 from .trade_calendar import AShareTradeCalendar, load_trade_calendar
 from .uniquant_importer import UniQuantImporter
 from .validator import DataValidator
@@ -29,6 +35,7 @@ __all__ = [
     "ServerNode",
     "TdxDataFastAdapter",
     "UniverseTdxPool",
+    "load_tdx_nodes_from_cfg",
     "UniQuantImporter",
     "fetch_quarterly_financials",
 ]
