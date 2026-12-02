@@ -76,12 +76,13 @@ def load_trade_calendar(
     csv_path: str | Path | None = None,
     *,
     prefer_network: bool = True,
+    save_csv: str | Path | None = None,
 ) -> AShareTradeCalendar:
     """Build an authoritative `AShareTradeCalendar` from AkShare (Sina) or a trade_calendar CSV.
 
     Tries the AkShare Sina trade-date history first (full 1990->current+1Y, exact holidays),
-    then falls back to a local ``trade_calendar.csv`` (e.g. UniQuant ships one), and finally
-    to the default hardcoded-holiday calendar if neither is available.
+    optionally persisting to `save_csv` for offline reuse, then falls back to `csv_path`,
+    and finally to the default hardcoded-holiday calendar if neither is available.
     """
     import pandas as pd
 
@@ -98,6 +99,12 @@ def load_trade_calendar(
             col = "trade_date" if "trade_date" in cal.columns else cal.columns[0]
             days = _to_days(cal[col])
             logger.info("trade calendar loaded from AkShare Sina: %d days", len(days))
+            if save_csv is not None and days:
+                out_p = Path(save_csv)
+                out_p.parent.mkdir(parents=True, exist_ok=True)
+                tmp_p = out_p.with_name(f".{out_p.name}.tmp")
+                pd.DataFrame({"trade_date": [d.isoformat() for d in sorted(days)]}).to_csv(tmp_p, index=False)
+                tmp_p.replace(out_p)
         except Exception as exc:  # network / akshare unavailable -> fall through
             logger.debug("AkShare trade calendar unavailable: %s", exc)
 

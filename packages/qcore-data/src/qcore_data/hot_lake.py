@@ -27,6 +27,7 @@ class HotLakeManager:
         self.lake_dir.mkdir(parents=True, exist_ok=True)
         self.rolling_days = int(rolling_days)
         self.hot_path = self.lake_dir / f"hot_eod_{self.rolling_days}d.parquet"
+        self.last_unregistered_ex_div_alerts: dict[str, dict[str, float]] = {}
 
     def _write_hot_parquet(self, df: pd.DataFrame) -> Path:
         import pyarrow as pa
@@ -122,17 +123,32 @@ class HotLakeManager:
         quotes_by_sym: Mapping[str, Mapping[str, Any]],
         trade_date: date,
         base_df: pd.DataFrame | None = None,
+        gbbq_df: pd.DataFrame | None = None,
     ) -> tuple[dict[str, pd.DataFrame], set[str]]:
         """Merge batch TDX quotes onto the hot EOD base in memory (Wyckoff `IntradayMemoryMerger` parity).
 
         - Truncates base bars strictly `< trade_date` to prevent duplicate/stale day rows.
         - Skips suspended quotes (`is_suspended` or `price <= 0` or `volume_shares <= 0`) and
           records them in the returned `suspended_symbols` set.
+        - Cross-checks `quote.last_close` against `prev_raw_close * 0.995` when a GBBQ baseline is
+          available; unregistered ex-div drops are recorded in `self.last_unregistered_ex_div_alerts`.
         - Returns `(merged_frames_by_symbol, suspended_symbols)`.
         """
+        self.last_unregistered_ex_div_alerts = {}
         hot_df = self.load_hot_lake() if base_df is None else base_df.copy()
         if hot_df.empty:
             return {}, set()
+
+        registered_ex_div: set[str] = set()
+        eff_gbbq = gbbq_df
+        if eff_gbbq is None:
+            gbbq_p = self.lake_dir / "gbbq.parquet"
+            if gbbq_p.exists():
+                eff_gbbq = pd.read_parquet(gbbq_p)
+        if eff_gbbq is not None and not eff_gbbq.empty and "symbol" in eff_gbbq.columns and "date" in eff_gbbq.columns:
+            dt_series = pd.to_datetime(eff_gbbq["date"], errors="coerce").dt.date
+            matched = eff_gbbq.loc[dt_series == trade_date, "symbol"]
+            registered_ex_div = {to_canonical_symbol(str(s)) for s in matched.dropna().tolist()}
 
         hot_df["date"] = pd.to_datetime(hot_df["date"])
         trade_ts = pd.Timestamp(trade_date)
@@ -155,6 +171,15 @@ class HotLakeManager:
                 suspended.add(canon)
                 merged[canon] = sub
                 continue
+            last_close = float(q.get("last_close", 0.0) or 0.0)
+            if not sub.empty and last_close > 0.0:
+                prev_raw_close = float(sub["close"].iloc[-1])
+                if prev_raw_close > 0.0 and last_close < prev_raw_close * 0.995 and canon not in registered_ex_div:
+                    self.last_unregistered_ex_div_alerts[canon] = {
+                        "prev_raw_close": prev_raw_close,
+                        "quote_last_close": last_close,
+                        "implied_k": round(last_close / prev_raw_close, 6),
+                    }
             open_px = float(q.get("open", price) or price)
             high_px = max(float(q.get("high", price) or price), open_px, price)
             low_px = min(float(q.get("low", price) or price), open_px, price)

@@ -14,7 +14,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from datetime import date, timedelta
 import json
 import os
@@ -37,9 +39,32 @@ from qcore_data import (  # noqa: E402
     HotLakeManager,
     ProcessUniversePool,
     TdxDataFastAdapter,
+    UniQuantImporter,
     UniverseTdxPool,
+    fetch_quarterly_financials,
+    load_trade_calendar,
 )
 from qcore_infra import atomic_write_json  # noqa: E402
+
+CORE_INDEX_SYMBOLS: tuple[str, ...] = (
+    "000001.SH",
+    "000300.SH",
+    "000905.SH",
+    "000852.SH",
+    "399001.SZ",
+    "399006.SZ",
+)
+
+
+@contextmanager
+def _without_proxy_env() -> Iterator[None]:
+    """Temporarily clear HTTP(S)/ALL proxy vars so domestic exchange registries connect directly."""
+    keys = ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+    saved = {k: os.environ.pop(k) for k in keys if k in os.environ}
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
 
 
 def build_symbol_universe(codes: list[str] | set[str]) -> list[str]:
@@ -66,7 +91,8 @@ def fetch_all_a_share_symbols(cache_path: Path | None = None) -> list[str]:
     last_err: Exception | None = None
     for attempt in range(2):
         try:
-            info = ak.stock_info_a_code_name()
+            with _without_proxy_env():
+                info = ak.stock_info_a_code_name()
             codes = [str(c).zfill(6) for c in info["code"].dropna().unique()]
             syms = build_symbol_universe(codes)
             if cache_path is not None and syms:
@@ -123,6 +149,64 @@ def _write_tier_parquet(
     return out_p
 
 
+def _sync_core_indices(
+    tdx_adapter: TdxDataFastAdapter,
+    lake_dir: Path,
+    fetch_start: date,
+    end_date: date,
+) -> int:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    frames: list[pd.DataFrame] = []
+    for sym in CORE_INDEX_SYMBOLS:
+        try:
+            df = tdx_adapter.fetch_daily_raw(sym, fetch_start, end_date)
+            if df is not None and not df.empty:
+                frames.append(df)
+        except Exception:
+            continue
+    if not frames:
+        return 0
+    new_df = pd.concat(frames, ignore_index=True)
+    idx_p = lake_dir / "indices.parquet"
+    if idx_p.exists():
+        old_df = pd.read_parquet(idx_p)
+        merged = pd.concat([old_df, new_df], ignore_index=True).drop_duplicates(subset=["symbol", "date"], keep="last")
+    else:
+        merged = new_df.drop_duplicates(subset=["symbol", "date"], keep="last")
+    merged = merged.sort_values(["symbol", "date"]).reset_index(drop=True)
+    tmp_p = lake_dir / ".indices.tmp.parquet"
+    pq.write_table(pa.Table.from_pandas(merged, preserve_index=False), tmp_p, compression="snappy", use_dictionary=True)
+    tmp_p.replace(idx_p)
+    return len(frames)
+
+
+def _sync_tdx_gbbq(
+    tdx_adapter: TdxDataFastAdapter,
+    symbols: list[str],
+    lake_dir: Path,
+    workers: int,
+) -> int:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    incoming = UniverseTdxPool(adapter=tdx_adapter, max_workers=workers).fetch_universe_xdxr(symbols)
+    if incoming.empty:
+        return 0
+    raw_p = lake_dir / "gbbq_raw.parquet"
+    existing = pd.read_parquet(raw_p) if raw_p.exists() else None
+    merged_raw = UniQuantImporter.merge_gbbq_lossless(existing, incoming, min_rows=1)
+    norm_cat1 = UniQuantImporter.normalize_gbbq(merged_raw, require_category_1=True, per_10_shares=True)
+    norm_cat1["date"] = pd.to_datetime(norm_cat1["date"])
+
+    for path, df in ((raw_p, merged_raw), (lake_dir / "gbbq.parquet", norm_cat1)):
+        tmp = path.with_name(f".{path.name}.tmp")
+        pq.write_table(pa.Table.from_pandas(df, preserve_index=False), tmp, compression="snappy", use_dictionary=True)
+        tmp.replace(path)
+    return len(norm_cat1)
+
+
 def sync_universe(
     lake_dir: Path,
     mode: str,
@@ -133,6 +217,8 @@ def sync_universe(
     dry_run: bool = False,
     connect_cfg: Path | list[Path] | None = None,
     pull_mode: str = "procs",
+    sync_gbbq: bool = False,
+    sync_financials: bool = False,
 ) -> int:
     eff_workers = int(workers) if workers is not None else default_worker_count()
     lake_dir.mkdir(parents=True, exist_ok=True)
@@ -264,6 +350,21 @@ def sync_universe(
             for fut in as_completed(futs):
                 fut.result()
 
+    # Auxiliary lake metadata: core index bars, authoritative trade calendar, optional GBBQ & financials.
+    idx_updated = _sync_core_indices(tdx_adapter, lake_dir, fetch_start, end_date)
+    with _without_proxy_env():
+        load_trade_calendar(csv_path=lake_dir / "trade_calendar.csv", prefer_network=True, save_csv=lake_dir / "trade_calendar.csv")
+    if sync_gbbq:
+        gbbq_rows = _sync_tdx_gbbq(tdx_adapter, symbols, lake_dir, eff_workers)
+        print(f"[GBBQ] Synced {gbbq_rows} cat-1 ex-rights events", flush=True)
+    if sync_financials:
+        fin_dir = lake_dir / "financials"
+        fin_df = fetch_quarterly_financials(fin_dir / "cache", fin_dir / "staging", latest=1)
+        fin_tmp = fin_dir / ".latest_financials.tmp.parquet"
+        fin_df.to_parquet(fin_tmp, index=False)
+        fin_tmp.replace(fin_dir / "latest_financials.parquet")
+        print(f"[Financials] Synced {len(fin_df)} rows to {fin_dir / 'latest_financials.parquet'}", flush=True)
+
     updated_ratio = len(succeeded_syms) / max(len(symbols), 1)
     sla_status = "GREEN" if updated_ratio >= sla_min_ratio else "RED"
     atomic_write_json(
@@ -275,6 +376,7 @@ def sync_universe(
             "checked_symbols": len(symbols),
             "succeeded_symbols": len(succeeded_syms),
             "failed_symbols": len(failed),
+            "indices_updated": idx_updated,
             "updated_ratio": round(updated_ratio, 4),
             "elapsed_sec": round(time.perf_counter() - t0, 2),
         },
@@ -307,6 +409,8 @@ def main() -> int:
             "'single' = single reused socket."
         ),
     )
+    parser.add_argument("--sync-gbbq", action="store_true", help="Also refresh GBBQ corporate-action baseline via TDX xdxr.")
+    parser.add_argument("--sync-financials", action="store_true", help="Also download latest quarterly financials via mootdx.")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     return sync_universe(
@@ -318,6 +422,8 @@ def main() -> int:
         dry_run=args.dry_run,
         connect_cfg=args.connect_cfg,
         pull_mode=args.pull_mode,
+        sync_gbbq=args.sync_gbbq,
+        sync_financials=args.sync_financials,
     )
 
 

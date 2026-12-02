@@ -842,6 +842,76 @@ class UniverseTdxPool:
                 fut.result()
         return results
 
+    def fetch_universe_xdxr(self, symbols: Sequence[str]) -> pd.DataFrame:
+        """Pull raw GBBQ/XDXR records (`0x000f`) across healthy nodes in raw 8-column contract."""
+        from tdxdata.client import maybe_decompress
+        from tdxdata.commands.xdxr import build_xdxr_req, parse_xdxr
+
+        cols = ["code", "market", "date", "category", "cash_div", "split_ratio", "rights_ratio", "rights_price"]
+        if not symbols:
+            return pd.DataFrame(columns=cols)
+        nodes = self._select_nodes(self._max_workers)
+        if not nodes:
+            raise ConnectionError("UniverseTdxPool: no healthy TDX nodes available for xdxr")
+
+        work_q: queue.Queue = queue.Queue()
+        for raw_sym in symbols:
+            canon = to_canonical_symbol(raw_sym)
+            code6, _, _exch = canon.partition(".")
+            work_q.put((market_code_int(canon), code6, 0))
+
+        rows: list[dict[str, Any]] = []
+        rows_lock = threading.Lock()
+
+        def xdxr_worker(node: ServerNode) -> None:
+            try:
+                client = self._build_worker_client(node)
+            except Exception:
+                self._adapter._pool.mark_failure(node.host, node.port)
+                return
+            consecutive_errors = 0
+            try:
+                while True:
+                    try:
+                        mkt, code6, attempt = work_q.get_nowait()
+                    except queue.Empty:
+                        return
+                    try:
+                        raw_resp = client._req(build_xdxr_req(mkt, code6), secs=self._adapter._timeout)
+                        dec = maybe_decompress(raw_resp)
+                        recs = parse_xdxr(dec[16:]) if len(dec) > 16 else []
+                        if recs:
+                            parsed_rows = [
+                                {
+                                    "code": str(r.get("code", code6)).zfill(6),
+                                    "market": int(r.get("market", mkt)),
+                                    "date": int(r.get("date", 0)),
+                                    "category": int(r.get("category", 0)),
+                                    "cash_div": float(r.get("fenhong", 0.0) or 0.0),
+                                    "split_ratio": float(r.get("songzhuangu", 0.0) or 0.0),
+                                    "rights_ratio": float(r.get("peigu", 0.0) or 0.0),
+                                    "rights_price": float(r.get("peigujia", 0.0) or 0.0),
+                                }
+                                for r in recs
+                            ]
+                            with rows_lock:
+                                rows.extend(parsed_rows)
+                        consecutive_errors = 0
+                    except Exception:
+                        consecutive_errors += 1
+                        if attempt < self._max_retries:
+                            work_q.put((mkt, code6, attempt + 1))
+                        if consecutive_errors >= self._circuit_break:
+                            return
+            finally:
+                self._adapter._close_quietly(client)
+
+        with ThreadPoolExecutor(max_workers=len(nodes)) as ex:
+            futures = [ex.submit(xdxr_worker, node) for node in nodes]
+            for fut in as_completed(futures):
+                fut.result()
+        return pd.DataFrame(rows, columns=cols) if rows else pd.DataFrame(columns=cols)
+
 
 def parse_batch_quotes_response(raw_resp: bytes) -> list[dict[str, Any]]:
     """Decode a multi-stock TDX quotes frame (1..80 stocks per packet).

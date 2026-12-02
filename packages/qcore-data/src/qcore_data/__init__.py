@@ -2,6 +2,7 @@ from .adapters import AkShareLiveAdapter, DualSourceMarketAdapter, TdxTcpAdapter
 from .adjuster import CorporateActionAdjuster
 from .cleaner import DataCleaner
 from .hot_lake import FreshnessSLAReport, FreshnessValidator, HotLakeManager
+from .lake_reader import MarketLakeReader
 from .mootdx_financial import fetch_quarterly_financials
 from .pit_metadata import PITInterval, PITIntervalStore
 from .storage import LakeStorageManager
@@ -32,6 +33,7 @@ __all__ = [
     "TdxTcpAdapter",
     "DualSourceMarketAdapter",
     "HotLakeManager",
+    "MarketLakeReader",
     "FreshnessSLAReport",
     "FreshnessValidator",
     "PITInterval",

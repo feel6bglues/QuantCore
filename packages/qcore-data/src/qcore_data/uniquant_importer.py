@@ -114,11 +114,14 @@ class UniQuantImporter:
         gbbq_df: pd.DataFrame,
         *,
         require_category_1: bool = True,
+        per_10_shares: bool = False,
     ) -> pd.DataFrame:
-        """Convert UniQuant `gbbq.parquet` into `CorporateActionAdjuster` schema.
+        """Convert UniQuant/TDX `gbbq.parquet` into `CorporateActionAdjuster` schema.
 
         Filters `category == 1` (ex-rights/dividends) by default and maps `market`
-        `0 -> .SZ`, `1 -> .SH`, `2 -> .BJ`.
+        `0 -> .SZ`, `1 -> .SH`, `2 -> .BJ`. Pass `per_10_shares=True` when consuming raw
+        TDX/UniQuant `gbbq` rows (where `cash_div`, `split_ratio`, `rights_ratio` are
+        quoted per 10 shares and must be divided by 10.0 to match per-share adjustment).
         """
         if gbbq_df is None or gbbq_df.empty:
             return pd.DataFrame(columns=["symbol", "date", "cash", "split", "rights", "r_price"])
@@ -155,6 +158,9 @@ class UniQuantImporter:
                 df[col] = 0.0
             else:
                 df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
+        if per_10_shares:
+            for col in ("cash", "split", "rights"):
+                df[col] = df[col] / 10.0
 
         keep = ["symbol", "date", "cash", "split", "rights", "r_price"]
         return df[keep].sort_values(["symbol", "date"]).reset_index(drop=True)

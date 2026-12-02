@@ -131,7 +131,7 @@ def import_uniquant_base(
 
     # 3. GBBQ (raw lossless + normalized cat=1 for CorporateActionAdjuster)
     gbbq_raw = pd.read_parquet(uq_gbbq_path)
-    gbbq_norm = UniQuantImporter.normalize_gbbq(gbbq_raw, require_category_1=True)
+    gbbq_norm = UniQuantImporter.normalize_gbbq(gbbq_raw, require_category_1=True, per_10_shares=True)
     gbbq_norm["date"] = pd.to_datetime(gbbq_norm["date"])
     _atomic_write_parquet(gbbq_raw, lake_dir / "gbbq_raw.parquet")
     _atomic_write_parquet(gbbq_norm, lake_dir / "gbbq.parquet")
