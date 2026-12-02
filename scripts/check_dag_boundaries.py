@@ -177,6 +177,84 @@ def _check_pyproject_deps(pkg_dir: Path, pkg_mod_name: str) -> List[str]:
     return violations
 
 
+
+
+IMPORT_TO_DIST = {
+    "sklearn": "scikit_learn",
+    "yaml": "pyyaml",
+    "PIL": "pillow",
+    "cv2": "opencv_python",
+}
+
+
+def _declared_deps_sets(pkg_dir: Path) -> tuple[set[str], set[str]]:
+    """Return (required_deps, optional_deps) normalized with underscores."""
+    pp = pkg_dir / "pyproject.toml"
+    if not pp.exists():
+        return set(), set()
+    data = tomllib.loads(pp.read_text(encoding="utf-8"))
+    proj = data.get("project", {})
+    req = {_extract_dep_name(s) for s in proj.get("dependencies", []) if _extract_dep_name(s)}
+    opt: set[str] = set()
+    for grp in proj.get("optional-dependencies", {}).values():
+        for s in grp:
+            n = _extract_dep_name(s)
+            if n:
+                opt.add(n)
+    return req, opt
+
+
+def _check_third_party_imports(py_file: Path, pkg_name: str, req_deps: set[str], opt_deps: set[str]) -> List[str]:
+    """Layer 4: Verify all top-level third-party imports are in `dependencies`,
+    and lazy function-body third-party imports are in `dependencies` or `optional-dependencies`.
+    """
+    violations: List[str] = []
+    tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+    stdlib = set(sys.stdlib_module_names) | {"__future__"}
+
+    def _norm_root(mod: str) -> str:
+        root = mod.split(".")[0]
+        return IMPORT_TO_DIST.get(root, root).replace("-", "_").lower()
+
+    def _visit(node: ast.AST, in_func: bool) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for child in ast.iter_child_nodes(node):
+                _visit(child, True)
+            return
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".")[0]
+                if root in stdlib or root == pkg_name or root in ALLOWED_DEPS:
+                    continue
+                dist = _norm_root(root)
+                if not in_func and dist not in req_deps:
+                    violations.append(
+                        f"UNDECLARED_THIRD_PARTY_DEP {py_file}:{node.lineno}: top-level import '{root}' missing from pyproject dependencies"
+                    )
+                elif in_func and dist not in req_deps and dist not in opt_deps:
+                    violations.append(
+                        f"UNDECLARED_OPTIONAL_DEP {py_file}:{node.lineno}: lazy import '{root}' missing from pyproject dependencies/optional-dependencies"
+                    )
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0 and node.module:
+                root = node.module.split(".")[0]
+                if root not in stdlib and root != pkg_name and root not in ALLOWED_DEPS:
+                    dist = _norm_root(root)
+                    if not in_func and dist not in req_deps:
+                        violations.append(
+                            f"UNDECLARED_THIRD_PARTY_DEP {py_file}:{node.lineno}: top-level from-import '{root}' missing from pyproject dependencies"
+                        )
+                    elif in_func and dist not in req_deps and dist not in opt_deps:
+                        violations.append(
+                            f"UNDECLARED_OPTIONAL_DEP {py_file}:{node.lineno}: lazy from-import '{root}' missing from pyproject dependencies/optional-dependencies"
+                        )
+        for child in ast.iter_child_nodes(node):
+            _visit(child, in_func)
+
+    _visit(tree, False)
+    return violations
+
+
 def check_workspace(packages_root: Path) -> List[str]:
     violations: List[str] = []
     if not packages_root.exists():
@@ -193,11 +271,13 @@ def check_workspace(packages_root: Path) -> List[str]:
                 continue
             pkg_name = mod_dir.name
             violations.extend(_check_pyproject_deps(pkg_dir, pkg_name))
+            req_deps, opt_deps = _declared_deps_sets(pkg_dir)
             for py_file in sorted(mod_dir.rglob("*.py")):
                 tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
                 visitor = _BoundaryVisitor(pkg_name, py_file)
                 visitor.visit(tree)
                 violations.extend(visitor.violations)
+                violations.extend(_check_third_party_imports(py_file, pkg_name, req_deps, opt_deps))
     return violations
 
 
@@ -209,7 +289,7 @@ def main(argv: List[str]) -> int:
         for v in violations:
             print(f"  - {v}")
         return 1
-    print(f"PASSED: All packages under '{root}' satisfy hardened 3-layer DAG, Zero-IO, and pyproject rules.")
+    print(f"PASSED: All packages under '{root}' satisfy hardened 4-layer DAG, Zero-IO, pyproject, and 3rd-party dependency rules.")
     return 0
 
 

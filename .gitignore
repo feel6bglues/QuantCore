@@ -1,29 +1,15 @@
-# Node / build
-node_modules/
-dist/
-.vite/
-
-# Python
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
 .venv/
-venv/
-
-# Logs & local data
-*.log
-logs/
-data/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.parquet
 *.db
-
-# Environment / secrets
-.env
-.env.local
-*.pem
-*.key
-
-# OS / editor
-.DS_Store
-Thumbs.db
-.idea/
-.vscode/
-*.swp
+*.db-wal
+*.db-shm

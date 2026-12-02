@@ -1,0 +1,13 @@
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.6.9
+    hooks:
+      - id: ruff
+        args: [--fix]
+  - repo: local
+    hooks:
+      - id: quantcore-4layer-ast-guard
+        name: QuantCore 4-Layer AST Architecture Guard
+        entry: python3 scripts/check_dag_boundaries.py packages
+        language: system
+        pass_filenames: false

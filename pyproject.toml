@@ -1,8 +1,17 @@
 [project]
 name = "quantcore-workspace"
-version = "2.9.0"
-description = "QuantCore v2.0.0 — 7-Package Acyclic A-Share Quantitative Research, Live Paper/Execution & Multimodal AI Platform."
+version = "2.9.1"
+description = "QuantCore v2.9.1 — 7-Package Acyclic A-Share Quantitative Research, Dynamic Risk Execution & Multimodal AI Platform."
 requires-python = ">=3.11"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-cov>=5.0.0",
+    "coverage>=7.5.0",
+    "ruff>=0.6.0",
+    "mypy>=1.11.0",
+]
 
 [tool.uv.workspace]
 members = ["packages/*"]
@@ -15,3 +24,36 @@ qcore-analytics = { workspace = true }
 qcore-factors = { workspace = true }
 qcore-ai = { workspace = true }
 qcore-execution = { workspace = true }
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+warn_unused_ignores = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.coverage.run]
+source = [
+    "packages/qcore-contracts/src",
+    "packages/qcore-infra/src",
+    "packages/qcore-data/src",
+    "packages/qcore-analytics/src",
+    "packages/qcore-factors/src",
+    "packages/qcore-ai/src",
+    "packages/qcore-execution/src",
+]
+omit = ["*/tests/*"]
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 70

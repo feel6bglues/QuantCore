@@ -1,0 +1,141 @@
+import struct
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+import pandas as pd
+
+from qcore_ai.harness_bridge import EvidenceCache, ReadOnlyToolHarness
+from qcore_ai.visual_renderer import MultimodalChartRenderer
+from qcore_contracts import DeterministicGateVerdict, FundamentalFactorSnapshot, GateEvidencePacket, TechnicalGateSnapshot
+from qcore_data.adapters import AkShareLiveAdapter, DualSourceMarketAdapter, TdxTcpAdapter
+from qcore_data.tdxdata_adapter import (
+    HAConnectionPool,
+    ServerNode,
+    TdxDataFastAdapter,
+    assemble_reverse_pages,
+    fast_recv_tdx_frame,
+    parse_index_bar_tail,
+)
+
+
+class TestV291TdxDataAdaptersAndCoverage(unittest.TestCase):
+    def test_tdxdata_protocol_helpers_and_fast_adapter_mock(self):
+        # 1. Protocol-aware zero-wait recv
+        payload = b"ABCD1234"
+        hdr = bytes(12) + struct.pack("<HH", len(payload), len(payload))
+        fake_sock = MagicMock()
+        fake_sock.recv.side_effect = [hdr[:8], hdr[8:], payload[:3], payload[3:]]
+        frame = fast_recv_tdx_frame(fake_sock, timeout_sec=1.0)
+        self.assertEqual(frame, hdr + payload)
+
+        # 2. Index 4-byte tail parser
+        up_cnt, dn_cnt = parse_index_bar_tail(struct.pack("<HH", 1234, 567))
+        self.assertEqual((up_cnt, dn_cnt), (1234, 567))
+
+        # 3. Reverse pagination chronological assembly
+        ordered = assemble_reverse_pages([[{"d": 3}, {"d": 4}], [{"d": 1}, {"d": 2}]])
+        self.assertEqual([x["d"] for x in ordered], [1, 2, 3, 4])
+
+        # 4. Full TdxDataFastAdapter fetch with mocked client (verifies hands*100 -> shares)
+        class _FakeClient:
+            def __init__(self, host, port, timeout):
+                self.closed = False
+
+            def connect(self):
+                return True
+
+            def get_bars(self, category, market, code, start, count):
+                if start > 0:
+                    return []
+                return [
+                    {"datetime": "2026-11-26 15:00", "open": 10.0, "high": 10.5, "low": 9.9, "close": 10.2, "vol": 1000, "amount": 1020000.0},
+                    {"datetime": "2026-11-27 15:00", "open": 10.2, "high": 10.6, "low": 10.1, "close": 10.5, "vol": 1500, "amount": 1560000.0},
+                ]
+
+            def close(self):
+                self.closed = True
+
+        pool = HAConnectionPool(nodes=[ServerNode("mock", "127.0.0.1", 7709, latency_ms=10.0)])
+        adapter = TdxDataFastAdapter(pool=pool, client_factory=_FakeClient)
+        df = adapter.fetch_daily_raw("600519.SH", date(2026, 11, 1), date(2026, 12, 1))
+        self.assertEqual(len(df), 2)
+        self.assertAlmostEqual(float(df["volume"].iloc[0]), 100000.0)  # 1000 hands * 100 shares
+
+    def test_dual_source_3tier_failover_with_mocked_adapters(self):
+        good_df = pd.DataFrame([
+            {"date": pd.Timestamp("2026-11-27"), "open": 10.0, "high": 10.5, "low": 9.8, "close": 10.2, "volume": 100000.0, "amount": 1020000.0, "symbol": "000001.SZ"}
+        ])
+        bad_primary = MagicMock()
+        bad_primary.fetch_daily_raw.side_effect = ConnectionError("tdxdata blocked")
+        bad_secondary = MagicMock()
+        bad_secondary.fetch_daily_raw.side_effect = ConnectionError("pytdx blocked")
+        ok_tertiary = MagicMock()
+        ok_tertiary.fetch_daily_raw.return_value = good_df
+
+        dual = DualSourceMarketAdapter(primary=bad_primary, fallback=bad_secondary, tertiary=ok_tertiary)
+        res = dual.fetch_batch(["000001.SZ"], date(2026, 11, 1), date(2026, 12, 1))
+        self.assertIn("000001.SZ", res.data)
+        self.assertEqual(res.failed_symbols, ())
+
+    def test_visual_renderer_and_harness_bridge_coverage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_png = Path(tmp) / "chart.png"
+            dates = list(pd.date_range("2026-10-01", periods=30, freq="B"))
+            closes = list(np.linspace(10.1, 12.2, 30))
+            pkt = GateEvidencePacket(
+                symbol="600519.SH",
+                as_of_date="2026-11-27",
+                technical_pre_gate=TechnicalGateSnapshot(
+                    close=12.2, indicators={"atr14": 0.4, "clv": 0.6, "volume_ratio": 1.1}
+                ),
+                deterministic_gate_verdict=DeterministicGateVerdict(
+                    final_action="HOLD", score=0.42, buy_blockers=("L3_NO_BREAKOUT",), stop_loss_anchor=9.7
+                ),
+                financial_and_factor_pit=FundamentalFactorSnapshot(
+                    report_period="2026-09-30", announce_date="2026-10-28", is_pit_verified=True,
+                    fundamentals={"roe_ttm": 30.0}, valuations={"pe_ttm": 22.5, "pb_mrq": 6.5}, forensics={"z_cnmm": -0.2}
+                ),
+            )
+            renderer = MultimodalChartRenderer()
+            rendered = renderer.render_packet_chart(
+                dates=dates, closes=closes, packet=pkt, output_png=out_png, creek_t=12.0, ice_l=10.0
+            )
+            self.assertTrue(out_png.exists())
+            self.assertGreater(out_png.stat().st_size, 1000)
+
+            cache = EvidenceCache(Path(tmp) / "cache")
+            cache.put("600519.SH", "2026-11-27", "v1", "a" * 64, {"summary": "HOLD"})
+            loaded = cache.get("600519.SH", "2026-11-27", "v1", "a" * 64)
+            self.assertEqual(loaded["summary"], "HOLD")
+
+            class _Prov:
+                def get_evidence_packet(self, symbol: str, as_of_date: str) -> GateEvidencePacket:
+                    return pkt
+
+            harness = ReadOnlyToolHarness(_Prov())
+            r1 = harness.qcore_get_price_pit("600519.SH", "2026-11-27")
+            r2 = harness.qcore_run_pre_gate("600519.SH", "2026-11-27")
+            r3 = harness.qcore_get_factor_profile("600519.SH", "2026-11-27")
+            self.assertTrue(bool(r1.evidence_sha256) and bool(r2.evidence_sha256) and bool(r3.evidence_sha256))
+
+    def test_layer4_ast_guard_catches_undeclared_third_party_import(self):
+        import importlib.util
+        guard_file = Path(__file__).resolve().parent.parent / "scripts" / "check_dag_boundaries.py"
+        spec = importlib.util.spec_from_file_location("check_dag_boundaries", guard_file)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_py = Path(tmp) / "bad_mod.py"
+            bad_py.write_text(chr(10).join(["import sklearn", "def f():", "    import akshare"]), encoding="utf-8")
+            viols = mod._check_third_party_imports(bad_py, "qcore_factors", {"numpy"}, set())
+            self.assertEqual(len(viols), 2)
+            self.assertIn("UNDECLARED_THIRD_PARTY_DEP", viols[0])
+            self.assertIn("UNDECLARED_OPTIONAL_DEP", viols[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

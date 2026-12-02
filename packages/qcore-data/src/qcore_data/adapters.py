@@ -104,9 +104,15 @@ class TdxTcpAdapter:
 class DualSourceMarketAdapter:
     """Primary + Fallback batch fetcher returning explicit `BatchFetchResult`."""
 
-    def __init__(self, primary: object, fallback: Optional[object] = None) -> None:
+    def __init__(self, primary: object, fallback: Optional[object] = None, tertiary: Optional[object] = None) -> None:
         self._primary = primary
         self._fallback = fallback
+        self._tertiary = tertiary
+
+    @classmethod
+    def build_default_failover(cls) -> 'DualSourceMarketAdapter':
+        from .tdxdata_adapter import TdxDataFastAdapter
+        return cls(primary=TdxDataFastAdapter(), fallback=TdxTcpAdapter(), tertiary=AkShareLiveAdapter())
 
     def fetch_batch(self, symbols: Sequence[str], start_date: date, end_date: date) -> BatchFetchResult:
         data: Dict[str, pd.DataFrame] = {}
@@ -114,7 +120,7 @@ class DualSourceMarketAdapter:
         for raw_sym in symbols:
             canon = to_canonical_symbol(raw_sym)
             fetched: Optional[pd.DataFrame] = None
-            for adapter in (self._primary, self._fallback):
+            for adapter in (self._primary, self._fallback, self._tertiary):
                 if adapter is None:
                     continue
                 try:

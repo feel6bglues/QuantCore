@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qcore-infra"
-version = "0.2.0"
+version = "2.9.1"
 description = "Cross-process/thread locks, atomic fsync IO, error guards, KillSwitch, and env config."
 requires-python = ">=3.11"
-dependencies = ["qcore-contracts>=0.1.0"]
+dependencies = ["qcore-contracts>=2.9.1"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

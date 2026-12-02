@@ -4,12 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qcore-ai"
-version = "0.2.0"
-description = "QuantCore L4 Multimodal AI Harness, Zero-Tolerance HallucinationGuard, and Push/Pull Read-Only Tools."
+version = "2.9.1"
+description = "QuantCore L4 Multimodal AI Harness, Zero-Tolerance HallucinationGuard, chart renderer, and Push/Pull tools."
 requires-python = ">=3.11"
 dependencies = [
-    "qcore-contracts>=0.1.0",
-    "qcore-infra>=0.1.0",
+    "qcore-contracts>=2.9.1",
+    "qcore-infra>=2.9.1",
+    "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+visual = [
+    "matplotlib>=3.8.0",
 ]
 
 [tool.setuptools.packages.find]
