@@ -1,7 +1,7 @@
 [project]
 name = "quantcore-workspace"
-version = "2.9.1"
-description = "QuantCore v2.9.1 — 7-Package Acyclic A-Share Quantitative Research, Dynamic Risk Execution & Multimodal AI Platform."
+version = "2.9.2"
+description = "QuantCore v2.9.2 — 7-Package Acyclic A-Share Quantitative Research, Dynamic Risk Execution & Multimodal AI Platform."
 requires-python = ">=3.11"
 
 [project.optional-dependencies]

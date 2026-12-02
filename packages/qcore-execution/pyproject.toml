@@ -4,16 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qcore-execution"
-version = "2.9.1"
+version = "2.9.2"
 description = "QuantCore L4 Arbitrator, HysteresisRebalancer, DynamicRiskController, Compliance, CFFEX, PaperBroker & Reconciler."
 requires-python = ">=3.11"
 dependencies = [
-    "qcore-contracts>=2.9.1",
-    "qcore-infra>=2.9.1",
-    "qcore-data>=2.9.1",
-    "qcore-analytics>=2.9.1",
-    "qcore-factors>=2.9.1",
-    "qcore-ai>=2.9.1",
+    "qcore-contracts>=2.9.2",
+    "qcore-infra>=2.9.2",
+    "qcore-data>=2.9.2",
+    "qcore-analytics>=2.9.2",
+    "qcore-factors>=2.9.2",
+    "qcore-ai>=2.9.2",
     "numpy>=1.26",
     "pandas>=2.0.0",
     "scipy>=1.11",

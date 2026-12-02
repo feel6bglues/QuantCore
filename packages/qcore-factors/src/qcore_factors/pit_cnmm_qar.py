@@ -46,7 +46,8 @@ def build_pit_cnmm_qar_panel(
     fin_df: pd.DataFrame,
     dates: Sequence[str],
     symbols: Sequence[str],
-    risk_z_cutoff: float = 2.5,
+    risk_z_cutoff: float = 0.8,
+    qar_floor: float | None = -0.8,
 ) -> CNMMQARPanelResult:
     """Align quarterly PIT financial records onto `(T, N)` daily grid with zero lookahead."""
     t_len = len(dates)
@@ -186,6 +187,10 @@ def build_pit_cnmm_qar_panel(
 
     qar_score = np.where(den > 0.30, num / np.where(den > 0.30, den, 1.0), np.nan)
     qar_score = cross_section_rank_zscore(qar_score)
+
+    if qar_floor is not None:
+        qar_bad = np.isfinite(qar_score) & (qar_score <= float(qar_floor))
+        forensic_safe[:, non_fin] &= ~qar_bad[:, non_fin]
 
     coverage = float(np.mean(np.isfinite(mats["roe_eff"])))
     return CNMMQARPanelResult(

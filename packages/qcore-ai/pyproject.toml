@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qcore-ai"
-version = "2.9.1"
+version = "2.9.2"
 description = "QuantCore L4 Multimodal AI Harness, Zero-Tolerance HallucinationGuard, chart renderer, and Push/Pull tools."
 requires-python = ">=3.11"
 dependencies = [
-    "qcore-contracts>=2.9.1",
-    "qcore-infra>=2.9.1",
+    "qcore-contracts>=2.9.2",
+    "qcore-infra>=2.9.2",
     "numpy>=1.26",
 ]
 

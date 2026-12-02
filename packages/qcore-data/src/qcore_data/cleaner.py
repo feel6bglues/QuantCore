@@ -47,6 +47,11 @@ class DataCleaner:
             repaired["high"] = int((orig_h != out["high"]).sum())
             repaired["low"] = int((orig_l != out["low"]).sum())
 
+        price_cols = [c for c in ("open", "high", "low", "close") if c in out.columns]
+        if price_cols:
+            price_ok = (out[price_cols] > 0).all(axis=1)
+            repaired["non_positive_prices_dropped"] = int((~price_ok).sum())
+            out = out[price_ok].reset_index(drop=True)
         out.attrs["cleaner_repaired"] = repaired
         return out
 
