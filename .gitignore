@@ -13,3 +13,4 @@ build/
 *.db
 *.db-wal
 *.db-shm
+data_lake/
