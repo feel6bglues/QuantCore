@@ -275,12 +275,18 @@ class TdxDataFastAdapter:
         self._client_factory = client_factory
         self._cleaner = DataCleaner()
         self._validator = DataValidator()
-        # Per-thread, per-node persistent-socket cache. Mirrors the reference UniQuant
-        # `threading.local` pattern: each worker thread keeps ONE live connection per node
-        # and reuses it across symbols, instead of paying the handshake on every fetch.
-        # `threading.local` gives each thread its own dict, so concurrent workers never
-        # share a socket (TDX connections are not thread-safe).
-        self._local = threading.local()
+        # CONVERGED connection model (accuracy-first): ONE shared connection guarded by an
+        # exclusive lock held for a WHOLE multi-page fetch. TDX is a strict request/response
+        # wire — a second request must not be interleaved on a socket mid-response, and the
+        # `tdxdata` client has NO internal lock (verified), so concurrent `bars()` on a shared
+        # socket can cross responses. Because the wire serializes anyway (measured: 8-thread
+        # fan-out = 1.01x vs serial), an exclusive per-fetch lock costs ~nothing but structurally
+        # makes crossed responses IMPOSSIBLE, while fast-handshake + socket reuse keep it fast.
+        # This matches the reference Wyckoff `_client_lock` model and is simpler/safer than
+        # per-thread sockets (which buy no throughput on a single-healthy-node pool).
+        self._client_lock = threading.Lock()
+        self._client: Any = None
+        self._client_node: tuple[str, int] | None = None
 
     def _create_client(self, host: str, port: int) -> Any:
         if self._client_factory is not None:
@@ -293,44 +299,40 @@ class TdxDataFastAdapter:
         # zero-wait equivalents (~200x faster request round-trip, see patch docstring).
         return patch_tdx_client(TdxClient(host=host, port=port))
 
-    def _get_cached_client(self, host: str, port: int) -> Any:
-        """Return a live per-thread client for `(host, port)`, creating/reconnecting on demand.
+    def _connect_node(self, node: ServerNode) -> Any:
+        """Return a live shared client for `node`, reconnecting only if the current one is dead/mismatched.
 
-        The socket is cached in `threading.local` keyed by node, so a worker thread reuses one
-        persistent connection across many symbols (amortizing the handshake to ~zero). A cached
-        socket is health-checked via `SO_ERROR`; a dead one is closed, evicted, and reconnected.
+        Caller MUST hold `self._client_lock`. Reuses `self._client` when it is already connected to
+        this node and healthy (`SO_ERROR == 0`), amortizing the fast-handshake across symbols; otherwise
+        closes the stale socket and reconnects. The returned client is exclusive to the caller because
+        the lock is held for the whole fetch — no other thread can touch this socket mid-response.
         """
-        cache = getattr(self._local, "clients", None)
-        if cache is None:
-            cache = {}
-            self._local.clients = cache
-        key = (host, port)
-        client = cache.get(key)
-        if client is not None:
-            sock = getattr(client, "sock", None)
+        key = (node.host, node.port)
+        if self._client is not None and self._client_node == key:
+            sock = getattr(self._client, "sock", None)
             if sock is not None:
                 try:
                     if sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) == 0:
-                        return client
+                        return self._client
                 except OSError:
                     pass
-            # Dead/closed socket -> drop it and reconnect below.
-            self._close_quietly(client)
-            cache.pop(key, None)
-        client = self._create_client(host, port)
+        # No reusable client for this node -> (re)connect. Close any stale one first.
+        if self._client is not None:
+            self._close_quietly(self._client)
+            self._client = None
+        client = self._create_client(node.host, node.port)
         if hasattr(client, "connect"):
             client.connect()
-        cache[key] = client
+        self._client = client
+        self._client_node = key
         return client
 
-    def _evict_cached_client(self, host: str, port: int) -> None:
-        """Close and remove the cached client for a node after an unrecoverable request error."""
-        cache = getattr(self._local, "clients", None)
-        if not cache:
-            return
-        client = cache.pop((host, port), None)
-        if client is not None:
-            self._close_quietly(client)
+    def _drop_client(self) -> None:
+        """Discard the shared client after an unrecoverable error (caller holds the lock)."""
+        if self._client is not None:
+            self._close_quietly(self._client)
+            self._client = None
+            self._client_node = None
 
     @staticmethod
     def _close_quietly(client: Any) -> None:
@@ -341,12 +343,9 @@ class TdxDataFastAdapter:
                 logger.debug("Ignoring TDX client close error: %s", close_err)
 
     def close(self) -> None:
-        """Close all cached clients for the CURRENT thread (graceful worker shutdown)."""
-        cache = getattr(self._local, "clients", None)
-        if cache:
-            for client in list(cache.values()):
-                self._close_quietly(client)
-            cache.clear()
+        """Close the shared connection (graceful shutdown). Safe to call concurrently."""
+        with self._client_lock:
+            self._drop_client()
 
     def _fetch_index_page(self, client: Any, cat: int, code6: str, market: int, start_off: int) -> list[dict[str, Any]]:
         """Fetch one page of INDEX bars via the index-safe decoder.
@@ -384,51 +383,56 @@ class TdxDataFastAdapter:
         is_index = is_index_symbol(canon)
 
         last_err: Exception | None = None
-        for node in self._pool.get_ordered_nodes():
-            try:
-                # Reuse this thread's persistent socket for the node (handshake amortized to
-                # ~zero across symbols). On failure we evict it so the next node/symbol reconnects.
-                client = self._get_cached_client(node.host, node.port)
-                pages: list[list[dict[str, Any]]] = []
-                for page_idx in range(max_pages):
-                    start_off = page_idx * self._page_size
-                    if is_index:
-                        bars = self._fetch_index_page(client, cat, code6, market, start_off)
-                    else:
-                        # Installed tdxdata exposes `bars(category, code, start, count, market)`
-                        # (positional category/code first); there is no `get_bars`.
-                        bars = client.bars(cat, code6, start=start_off, count=self._page_size, market=market)
-                    if not bars:
-                        break
-                    pages.append(list(bars))
-                    # Early stop once earliest bar is on or before start_date
-                    first_dt = str(bars[0].get("datetime", bars[0].get("date", "")))[:10]
-                    if first_dt and first_dt <= start_date.isoformat():
-                        break
-                    if len(bars) < self._page_size:
-                        break
-                all_bars = assemble_reverse_pages(pages)
-                if not all_bars:
-                    return pd.DataFrame()
-                df = pd.DataFrame(all_bars)
-                dt_col = "datetime" if "datetime" in df.columns else "date"
-                df["date"] = pd.to_datetime(df[dt_col].astype(str).str.slice(0, 10))
-                vol_col = "vol" if "vol" in df.columns else "volume"
-                # Daily bars in TDX are in hands (100 shares); convert strictly to shares
-                df["volume"] = pd.to_numeric(df[vol_col], errors="coerce") * 100.0
-                df["amount"] = pd.to_numeric(df["amount"], errors="coerce")
-                df["symbol"] = canon
-                df = df[["date", "open", "high", "low", "close", "volume", "amount", "symbol"]]
-                df = df[(df["date"] >= pd.Timestamp(start_date)) & (df["date"] <= pd.Timestamp(end_date))]
-                if df.empty:
-                    return df
-                cleaned = self._cleaner.clean(df)
-                if not self._validator.validate(cleaned, require_adjusted=False):
-                    raise ValueError(f"TdxDataFastAdapter validation failed for {canon}")
-                return cleaned
-            except Exception as exc:
-                last_err = exc
-                self._pool.mark_failure(node.host, node.port)
-                # Drop the possibly-poisoned cached socket so the next attempt reconnects fresh.
-                self._evict_cached_client(node.host, node.port)
+        # Exclusive lock held for the ENTIRE multi-page fetch: only one request/response
+        # conversation is ever in flight on the shared socket, so crossed responses (the only
+        # real accuracy threat on a non-thread-safe TDX client) are structurally impossible.
+        # The wire serializes anyway (measured 8-thread fan-out = 1.01x), so this costs ~nothing.
+        with self._client_lock:
+            for node in self._pool.get_ordered_nodes():
+                try:
+                    # Reuse the shared persistent socket for this node (handshake amortized to
+                    # ~zero across symbols); on failure drop it so the next node reconnects fresh.
+                    client = self._connect_node(node)
+                    pages: list[list[dict[str, Any]]] = []
+                    for page_idx in range(max_pages):
+                        start_off = page_idx * self._page_size
+                        if is_index:
+                            bars = self._fetch_index_page(client, cat, code6, market, start_off)
+                        else:
+                            # Installed tdxdata exposes `bars(category, code, start, count, market)`
+                            # (positional category/code first); there is no `get_bars`.
+                            bars = client.bars(cat, code6, start=start_off, count=self._page_size, market=market)
+                        if not bars:
+                            break
+                        pages.append(list(bars))
+                        # Early stop once earliest bar is on or before start_date
+                        first_dt = str(bars[0].get("datetime", bars[0].get("date", "")))[:10]
+                        if first_dt and first_dt <= start_date.isoformat():
+                            break
+                        if len(bars) < self._page_size:
+                            break
+                    all_bars = assemble_reverse_pages(pages)
+                    if not all_bars:
+                        return pd.DataFrame()
+                    df = pd.DataFrame(all_bars)
+                    dt_col = "datetime" if "datetime" in df.columns else "date"
+                    df["date"] = pd.to_datetime(df[dt_col].astype(str).str.slice(0, 10))
+                    vol_col = "vol" if "vol" in df.columns else "volume"
+                    # Daily bars in TDX are in hands (100 shares); convert strictly to shares
+                    df["volume"] = pd.to_numeric(df[vol_col], errors="coerce") * 100.0
+                    df["amount"] = pd.to_numeric(df["amount"], errors="coerce")
+                    df["symbol"] = canon
+                    df = df[["date", "open", "high", "low", "close", "volume", "amount", "symbol"]]
+                    df = df[(df["date"] >= pd.Timestamp(start_date)) & (df["date"] <= pd.Timestamp(end_date))]
+                    if df.empty:
+                        return df
+                    cleaned = self._cleaner.clean(df)
+                    if not self._validator.validate(cleaned, require_adjusted=False):
+                        raise ValueError(f"TdxDataFastAdapter validation failed for {canon}")
+                    return cleaned
+                except Exception as exc:
+                    last_err = exc
+                    self._pool.mark_failure(node.host, node.port)
+                    # Drop the possibly-poisoned shared socket so the next node reconnects fresh.
+                    self._drop_client()
         raise ConnectionError(f"TdxDataFastAdapter failed on all pool nodes for {canon}: {last_err}")

@@ -66,12 +66,14 @@ class TestV291TdxDataAdaptersAndCoverage(unittest.TestCase):
         self.assertEqual(len(df), 2)
         self.assertAlmostEqual(float(df["volume"].iloc[0]), 100000.0)  # 1000 hands * 100 shares
 
-    def test_thread_local_client_reuse_and_eviction(self):
-        """Per-thread socket cache must reuse ONE client across symbols and evict on failure.
+    def test_shared_client_reuse_and_drop_on_dead_socket(self):
+        """Shared connection must reuse ONE client across symbols and reconnect when it dies.
 
-        Locks alignment item #2: a worker thread amortizes the handshake by reusing a persistent
-        per-node connection (verified live: 5 symbols -> 1 _create_client call). Here we assert
-        the same with a fake factory that counts instantiations, plus eviction on a dead socket.
+        Locks the converged connection model: a single lock-guarded socket is reused across
+        symbols (handshake amortized; verified live: 5 symbols -> 1 _create_client call), and a
+        dead socket (SO_ERROR != 0) is dropped so the next fetch reconnects fresh. Accuracy is
+        guaranteed because the exclusive `_client_lock` is held for a whole fetch, so responses
+        can never cross on the shared socket.
         """
         created = {"n": 0}
 
@@ -96,16 +98,19 @@ class TestV291TdxDataAdaptersAndCoverage(unittest.TestCase):
         pool = HAConnectionPool(nodes=[ServerNode("mock", "127.0.0.1", 7709, latency_ms=10.0)])
         adapter = TdxDataFastAdapter(pool=pool, client_factory=_CountingClient)
 
-        # 3 sequential fetches on the SAME thread -> ONE client instantiation (reused socket)
+        # 3 sequential fetches -> ONE client instantiation (shared socket reused)
         for sym in ("600519.SH", "000001.SZ", "300750.SZ"):
             adapter.fetch_daily_raw(sym, date(2026, 11, 1), date(2026, 12, 1))
-        self.assertEqual(created["n"], 1, "expected a single reused client across symbols")
+        self.assertEqual(created["n"], 1, "expected a single reused shared client across symbols")
+        self.assertEqual(adapter._client_node, ("127.0.0.1", 7709))
 
-        # Simulate the cached socket dying -> next fetch must reconnect (evict + recreate)
-        cached = adapter._local.clients[(  "127.0.0.1", 7709)]
-        cached.sock.getsockopt.return_value = 1  # SO_ERROR != 0 -> unhealthy
+        # Simulate the shared socket dying -> next fetch must reconnect (drop + recreate)
+        adapter._client.sock.getsockopt.return_value = 1  # SO_ERROR != 0 -> unhealthy
         adapter.fetch_daily_raw("601318.SH", date(2026, 11, 1), date(2026, 12, 1))
-        self.assertEqual(created["n"], 2, "expected a fresh client after the cached socket died")
+        self.assertEqual(created["n"], 2, "expected a fresh client after the shared socket died")
+
+        adapter.close()
+        self.assertIsNone(adapter._client)
 
         adapter.close()
 
