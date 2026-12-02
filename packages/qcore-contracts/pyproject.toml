@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qcore-contracts"
+version = "0.2.0"
+description = "Zero-IO canonical symbols, A-share rules, immutable contracts, and protocols."
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qcore-factors"
+version = "0.2.0"
+description = "QuantCore L3 PIT factors, forensic accounting, Mode A/B evaluation, Purged WFO, CPCV/PBO, DSR & LORD++ ledger."
+requires-python = ">=3.11"
+dependencies = [
+    "qcore-contracts>=0.1.0",
+    "qcore-infra>=0.1.0",
+    "qcore-data>=0.1.0",
+    "qcore-analytics>=0.1.0",
+    "numpy>=1.26",
+    "pandas>=2.1",
+    "scipy>=1.11",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

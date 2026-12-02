@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qcore-ai"
+version = "0.2.0"
+description = "QuantCore L4 Multimodal AI Harness, Zero-Tolerance HallucinationGuard, and Push/Pull Read-Only Tools."
+requires-python = ">=3.11"
+dependencies = [
+    "qcore-contracts>=0.1.0",
+    "qcore-infra>=0.1.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

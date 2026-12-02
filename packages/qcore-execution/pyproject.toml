@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qcore-execution"
+version = "0.2.0"
+description = "QuantCore L4 Signal Arbitrator, Sizing/ERC Optimizer, Dual-Profile Compliance, CFFEX Engine, Watchdog & ClearingHouse."
+requires-python = ">=3.11"
+dependencies = [
+    "qcore-contracts>=0.1.0",
+    "qcore-infra>=0.1.0",
+    "qcore-data>=0.1.0",
+    "qcore-analytics>=0.1.0",
+    "qcore-factors>=0.1.0",
+    "qcore-ai>=0.1.0",
+    "numpy>=1.26",
+    "scipy>=1.11",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

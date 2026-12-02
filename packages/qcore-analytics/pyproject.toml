@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qcore-analytics"
+version = "0.2.0"
+description = "Zero-IO fast-track technical indicators, unified structure detector, and 4-stage hard gates."
+requires-python = ">=3.11"
+dependencies = [
+    "qcore-contracts>=0.1.0",
+    "numpy>=1.26",
+    "pandas>=2.0.0",
+    "scipy>=1.11.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

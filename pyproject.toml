@@ -1,0 +1,17 @@
+[project]
+name = "quantcore-workspace"
+version = "2.9.0"
+description = "QuantCore v2.0.0 — 7-Package Acyclic A-Share Quantitative Research, Live Paper/Execution & Multimodal AI Platform."
+requires-python = ">=3.11"
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+qcore-contracts = { workspace = true }
+qcore-infra = { workspace = true }
+qcore-data = { workspace = true }
+qcore-analytics = { workspace = true }
+qcore-factors = { workspace = true }
+qcore-ai = { workspace = true }
+qcore-execution = { workspace = true }
