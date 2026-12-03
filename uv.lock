@@ -2087,7 +2087,7 @@ wheels = [
 
 [[package]]
 name = "qcore-ai"
-version = "3.1.0"
+version = "3.1.1"
 source = { editable = "packages/qcore-ai" }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.12'" },
@@ -2112,7 +2112,7 @@ provides-extras = ["visual"]
 
 [[package]]
 name = "qcore-analytics"
-version = "3.1.0"
+version = "3.1.1"
 source = { editable = "packages/qcore-analytics" }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.12'" },
@@ -2133,12 +2133,12 @@ requires-dist = [
 
 [[package]]
 name = "qcore-contracts"
-version = "3.1.0"
+version = "3.1.1"
 source = { editable = "packages/qcore-contracts" }
 
 [[package]]
 name = "qcore-data"
-version = "3.1.0"
+version = "3.1.1"
 source = { editable = "packages/qcore-data" }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.12'" },
@@ -2172,7 +2172,7 @@ provides-extras = ["live"]
 
 [[package]]
 name = "qcore-execution"
-version = "3.1.0"
+version = "3.1.1"
 source = { editable = "packages/qcore-execution" }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.12'" },
@@ -2197,7 +2197,7 @@ requires-dist = [
 
 [[package]]
 name = "qcore-factors"
-version = "3.1.0"
+version = "3.1.1"
 source = { editable = "packages/qcore-factors" }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }, marker = "python_full_version < '3.12'" },
@@ -2222,7 +2222,7 @@ requires-dist = [
 
 [[package]]
 name = "qcore-infra"
-version = "3.1.0"
+version = "3.1.1"
 source = { editable = "packages/qcore-infra" }
 dependencies = [
     { name = "qcore-contracts" },
@@ -2233,7 +2233,7 @@ requires-dist = [{ name = "qcore-contracts", editable = "packages/qcore-contract
 
 [[package]]
 name = "quantcore-workspace"
-version = "3.1.0"
+version = "3.1.1"
 source = { virtual = "." }
 
 [package.optional-dependencies]
