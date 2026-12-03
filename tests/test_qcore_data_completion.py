@@ -7,6 +7,7 @@ import struct
 import sys
 import tempfile
 import types
+import importlib.util
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -187,6 +188,8 @@ class TestQcoreDataCompletion(unittest.TestCase):
         self.assertIsNone(dual._tertiary)
 
     def test_tdxdata_probe_xdxr_index_minute_and_trade_calendar(self) -> None:
+        if importlib.util.find_spec("tdxdata") is None:
+            self.skipTest("optional live extra tdxdata not installed")
         # fast_recv EOF & parse_index_bar_tail short guard
         eof_sock = MagicMock()
         eof_sock.recv.return_value = b""

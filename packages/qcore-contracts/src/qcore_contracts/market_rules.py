@@ -123,27 +123,63 @@ def validate_order_shares(
     side: str,
     holding_shares: int | None = None,
 ) -> bool:
-    """Validate A-share order share quantity.
+    """Validate A-share order share quantity across MAIN/GEM/STAR/BSE boards.
 
     - BUY: follows board `(min_buy_shares, buy_step_shares)` — STAR `(200, 1)`, BSE `(100, 1)`, Main/GEM `(100, 100)`.
-    - SELL: when `holding_shares` is provided, odd lots (<100) MUST be sold in full (all-or-nothing)
-      and partial non-100-lot sells from >=100 holdings are rejected.
+    - SELL: when `holding_shares` is provided:
+      * Full liquidation (`shares == holding_shares`) is ALWAYS allowed (including odd lots).
+      * Partial sell requires `shares >= rule.min_buy_shares` and `(shares - rule.min_buy_shares) % rule.buy_step_shares == 0`
+        (so STAR allows >=200 in 1-share steps, BSE allows >=100 in 1-share steps, Main/GEM requires 100-share multiples).
     """
     if shares <= 0:
         return False
+    rule = get_board_rule(symbol)
     if side.strip().upper() == "SELL":
         if holding_shares is not None:
             if shares > holding_shares:
                 return False
-            if holding_shares < 100:
-                return shares == holding_shares
-            if shares % 100 != 0 and shares != holding_shares:
+            if shares == holding_shares:
+                return True
+            if holding_shares < rule.min_buy_shares:
                 return False
+            if shares < rule.min_buy_shares:
+                return False
+            return (shares - rule.min_buy_shares) % rule.buy_step_shares == 0
         return True
-    rule = get_board_rule(symbol)
     if shares < rule.min_buy_shares:
         return False
     return (shares - rule.min_buy_shares) % rule.buy_step_shares == 0
+
+
+def round_buy_shares(symbol: str, raw_shares: int | float) -> int:
+    """Round desired buy shares down to legal board lot (`STAR >=200 step 1`, `BSE >=100 step 1`, `Main/GEM 100-lot`)."""
+    if raw_shares <= 0:
+        return 0
+    rule = get_board_rule(symbol)
+    n = int(raw_shares // 1)
+    if n < rule.min_buy_shares:
+        return 0
+    if rule.buy_step_shares <= 1:
+        return n
+    return rule.min_buy_shares + ((n - rule.min_buy_shares) // rule.buy_step_shares) * rule.buy_step_shares
+
+
+def round_sell_shares(symbol: str, delta_shares: float, sellable_shares: int) -> int:
+    """Round desired sell shares to legal board lot (allowing full liquidation of odd lots)."""
+    if sellable_shares <= 0 or delta_shares <= 0:
+        return 0
+    if delta_shares >= sellable_shares - 1e-6:
+        return int(sellable_shares)
+    rule = get_board_rule(symbol)
+    if sellable_shares < rule.min_buy_shares:
+        return int(sellable_shares)
+    n = int(delta_shares // 1)
+    if n < rule.min_buy_shares:
+        return 0
+    if rule.buy_step_shares <= 1:
+        return min(n, int(sellable_shares))
+    qty = rule.min_buy_shares + ((n - rule.min_buy_shares) // rule.buy_step_shares) * rule.buy_step_shares
+    return min(qty, int(sellable_shares))
 
 
 def check_price_cage(price: float, ref_price: float, symbol: str, side: str) -> bool:
@@ -157,15 +193,6 @@ def check_price_cage(price: float, ref_price: float, symbol: str, side: str) -> 
     if s == "BUY":
         return price <= round_to_fen(ref_price * 1.02)
     return price >= round_to_fen(ref_price * 0.98)
-
-
-def round_buy_shares(symbol: str, raw_shares: int) -> int:
-    """Floor raw shares to the largest valid A-share buy quantity (0 if below min_buy_shares)."""
-    rule = get_board_rule(symbol)
-    if raw_shares < rule.min_buy_shares:
-        return 0
-    extra = raw_shares - rule.min_buy_shares
-    return rule.min_buy_shares + (extra // rule.buy_step_shares) * rule.buy_step_shares
 
 
 def get_stamp_duty_rate(trade_date: datetime.date | None = None) -> float:

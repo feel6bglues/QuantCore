@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qcore-contracts"
-version = "3.0.1"
+version = "3.1.0"
 description = "Zero-IO canonical symbols, A-share rules, immutable contracts, and protocols."
 requires-python = ">=3.11"
 dependencies = []

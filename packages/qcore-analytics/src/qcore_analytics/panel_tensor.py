@@ -216,7 +216,9 @@ def compute_panel_features_2d(
             idx_ret20[20:] = (index_close[20:] / np.where(index_close[:-20] > 0, index_close[:-20], np.nan)) - 1.0
         rel_str20 = ret20 - idx_ret20[:, None]
     else:
-        rel_str20 = ret20 - np.nanmean(ret20, axis=1, keepdims=True)
+        r20_cnt = np.sum(np.isfinite(ret20), axis=1, keepdims=True)
+        r20_mean = np.where(r20_cnt > 0, np.nansum(ret20, axis=1, keepdims=True) / np.maximum(r20_cnt, 1), np.nan)
+        rel_str20 = ret20 - r20_mean
 
     # Iter 2: Medium-horizon & downside microstructure features
     vol_adj_mom20 = ret20 / np.where(vol20 > 1e-6, vol20, np.nan)

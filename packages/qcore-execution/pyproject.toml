@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qcore-execution"
-version = "3.0.1"
+version = "3.1.0"
 description = "QuantCore L4 Arbitrator, HysteresisRebalancer, DynamicRiskController, Compliance, CFFEX, PaperBroker & Reconciler."
 requires-python = ">=3.11"
 dependencies = [

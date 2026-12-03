@@ -127,7 +127,7 @@ class PurgedMLAlphaEngine:
         cur_sel_idx = np.arange(f_dim, dtype=np.int64)
         last_fit_t = -999999
 
-        for day in range(self.min_train_days + gap, t - self.horizon_days):
+        for day in range(self.min_train_days + gap, t):
             train_end = day - gap
             train_start = max(0, train_end - self.max_train_days)
 
@@ -191,8 +191,8 @@ class PurgedMLAlphaEngine:
 
                     if self.use_meta_labeling:
                         primary_pred = mdl.predict(x_tr)
-                        # Meta-label: 1 if stock beats cross-sectional median when primary score > 0
-                        meta_y = (y_tr > 0.0).astype(np.int32)
+                        # Meta-label: 1 if primary model predicted the correct cross-sectional sign (direction accuracy)
+                        meta_y = ((primary_pred * y_tr) > 0.0).astype(np.int32)
                         meta_x = np.column_stack([primary_pred, np.abs(primary_pred), x_tr])
                         if len(np.unique(meta_y)) == 2:
                             meta_clf = LogisticRegression(C=0.2, max_iter=200)

@@ -128,7 +128,7 @@ def test_load_trade_calendar_network_preferred_over_csv(tmp_path):
     csv = tmp_path / "trade_calendar.csv"
     csv.write_text("trade_date\n2026-01-05\n", encoding="utf-8-sig")
     fake = pd.DataFrame({"trade_date": ["2026-02-10", "2026-02-11"]})
-    with mock.patch("akshare.calendar_trade_date_hist_sina", return_value=fake):
+    with mock.patch("akshare.calendar_trade_date_hist_sina", return_value=fake, create=True):
         cal = load_trade_calendar(csv_path=csv, prefer_network=True)
     assert cal.is_trading_day(date(2026, 2, 10)) is True
     assert cal.is_trading_day(date(2026, 1, 5)) is False  # CSV ignored when network wins

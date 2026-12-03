@@ -1,5 +1,6 @@
 import struct
 import tempfile
+import importlib.util
 import unittest
 from datetime import date
 from pathlib import Path
@@ -149,6 +150,8 @@ class TestV291TdxDataAdaptersAndCoverage(unittest.TestCase):
         adapter.close()
 
     def test_parse_index_bars_response_consumes_4byte_tail(self):
+        if importlib.util.find_spec("tdxdata") is None:
+            self.skipTest("optional live extra tdxdata not installed")
         """Index decoder must consume each bar's 4-byte up/down_count tail -> pointer stays aligned.
 
         Builds a synthetic 2-bar DAILY index body. Each bar = u32 date + 4 varint prices + f32 vol
@@ -584,6 +587,8 @@ class TestV291TdxDataAdaptersAndCoverage(unittest.TestCase):
         self.assertEqual(seen_counts[1], 800)
 
     def test_batch_quotes_decoder_pool_and_hot_lake_merge(self):
+        if importlib.util.find_spec("tdxdata") is None:
+            self.skipTest("optional live extra tdxdata not installed")
         """Verify batch quotes decoding (`*100` shares, suspended flag), pooled fetch, and hot lake merge."""
         def _varint(val: int) -> bytes:
             assert 0 <= val < 64

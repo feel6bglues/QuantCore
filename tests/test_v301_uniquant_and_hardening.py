@@ -7,6 +7,8 @@ import unittest
 import numpy as np
 import pandas as pd
 
+from qcore_contracts import DataContractError
+
 from qcore_data import CorporateActionAdjuster, UniQuantImporter
 from qcore_factors import PITFinancialBridge, build_pit_cnmm_qar_panel
 
@@ -74,7 +76,7 @@ class TestV301UniQuantAndHardening(unittest.TestCase):
         )
         truncated = existing.head(1)  # cat-1 only; the cat-5 row is absent from incoming
         # min_rows guard: a truncated incoming (1 row < min_rows=2) is rejected outright.
-        with self.assertRaises(Exception):
+        with self.assertRaises((DataContractError, ValueError)):
             UniQuantImporter.merge_gbbq_lossless(existing, truncated, min_rows=2)
         # Even WITHOUT min_rows, union semantics keep the existing cat-5 row (never dropped).
         merged = UniQuantImporter.merge_gbbq_lossless(existing, truncated)

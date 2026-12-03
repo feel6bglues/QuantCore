@@ -50,20 +50,33 @@ class AShareTradeCalendar:
         self._holidays: set[date] = {date.fromisoformat(s) for s in _DEFAULT_HOLIDAYS_ISO}
         self._holidays.update(extra_holidays)
         self._trade_dates: set[date] | None = {date.fromisoformat(d) if isinstance(d, str) else d for d in trade_dates} if trade_dates is not None else None
+        self._min_trade_date: date | None = min(self._trade_dates) if self._trade_dates else None
+        self._max_trade_date: date | None = max(self._trade_dates) if self._trade_dates else None
+
+    def _is_weekday_non_holiday(self, d: date) -> bool:
+        return d.weekday() < 5 and d not in self._holidays
 
     def is_trading_day(self, d: date) -> bool:
         if self._trade_dates is not None:
             return d in self._trade_dates
-        return d.weekday() < 5 and d not in self._holidays
+        return self._is_weekday_non_holiday(d)
 
     def next_trading_day(self, d: date) -> date:
         cur = d + timedelta(days=1)
+        if self._trade_dates is not None and (self._max_trade_date is None or cur > self._max_trade_date):
+            while not self._is_weekday_non_holiday(cur):
+                cur += timedelta(days=1)
+            return cur
         while not self.is_trading_day(cur):
             cur += timedelta(days=1)
         return cur
 
     def prev_trading_day(self, d: date) -> date:
         cur = d - timedelta(days=1)
+        if self._trade_dates is not None and (self._min_trade_date is None or cur < self._min_trade_date):
+            while not self._is_weekday_non_holiday(cur):
+                cur -= timedelta(days=1)
+            return cur
         while not self.is_trading_day(cur):
             cur -= timedelta(days=1)
         return cur
@@ -95,7 +108,10 @@ def load_trade_calendar(
         try:
             import akshare as ak
 
-            cal = ak.calendar_trade_date_hist_sina()
+            cal_fn = getattr(ak, "calendar_trade_date_hist_sina", None) or getattr(ak, "tool_trade_date_hist_sina", None)
+            if cal_fn is None:
+                raise AttributeError("akshare missing trade calendar function")
+            cal = cal_fn()
             col = "trade_date" if "trade_date" in cal.columns else cal.columns[0]
             days = _to_days(cal[col])
             logger.info("trade calendar loaded from AkShare Sina: %d days", len(days))

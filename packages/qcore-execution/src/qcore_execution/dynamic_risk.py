@@ -369,13 +369,19 @@ def compute_survival_mask(
         s_c[1:] -= cs_c[:-20]
         adv20[19:] = np.where(s_c >= 5, s_a / np.maximum(s_c, 1), np.nan)
     adv20[:19] = np.where(cs_c[:19] >= 1, cs_a[:19] / np.maximum(cs_c[:19], 1), np.nan)
-    liq_ok = ~np.isfinite(adv20) | (adv20 >= float(min_adv20_cny))
+    # Distinguish true cold-start (first 20 days after listing) from mid-life zero-volume suspension
+    ever_traded = np.cumsum(fin_a.astype(np.int32), axis=0) > 0
+    days_since_first = np.cumsum(ever_traded.astype(np.int32), axis=0)
+    in_cold_start = days_since_first <= 20
+    liq_ok = np.where(np.isfinite(adv20), adv20 >= float(min_adv20_cny), in_cold_start & fin_a)
 
     dd_ok = np.ones((t_len, n_assets), dtype=bool)
     win = 250
     for d in range(20, t_len):
         s0 = max(0, d - win + 1)
-        pk = np.nanmax(c[s0 : d + 1], axis=0)
+        win_slice = c[s0 : d + 1]
+        has_any = np.any(np.isfinite(win_slice), axis=0)
+        pk = np.where(has_any, np.nanmax(np.where(np.isfinite(win_slice), win_slice, -np.inf), axis=0), np.nan)
         dd = np.where(np.isfinite(pk) & (pk > 0) & np.isfinite(c[d]), c[d] / np.where(pk > 0, pk, 1.0) - 1.0, 0.0)
         dd_ok[d] = dd > float(max_dd250)
 

@@ -26,6 +26,7 @@ from .market_rules import (
     get_board_rule,
     get_stamp_duty_rate,
     round_buy_shares,
+    round_sell_shares,
     round_to_fen,
     validate_order_shares,
 )
@@ -76,6 +77,7 @@ __all__ = [
     "check_price_cage",
     "validate_order_shares",
     "round_buy_shares",
+    "round_sell_shares",
     "get_stamp_duty_rate",
     "calculate_trade_fees",
     "MarketDataProvider",

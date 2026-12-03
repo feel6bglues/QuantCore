@@ -86,15 +86,22 @@ class HysteresisRebalancer:
             sel_v = np.where(np.isfinite(sel_v) & (sel_v > 1e-6), sel_v, 0.02)
             inv_v = 1.0 / sel_v
             raw_w = inv_v / np.sum(inv_v)
-            # Iterative cap to max_weight
-            for _ in range(5):
-                over = raw_w > self.max_weight
-                if not np.any(over):
-                    break
-                raw_w = np.minimum(raw_w, self.max_weight)
-                s = float(np.sum(raw_w))
-                if s > 0:
-                    raw_w /= s
+            # Iterative cap to max_weight: if max feasible sum < 1.0, keep residual in cash instead of breaching max_weight
+            if len(selected) * self.max_weight <= 1.0 + 1e-12:
+                raw_w = np.full(len(selected), self.max_weight, dtype=np.float64)
+            else:
+                for _ in range(10):
+                    over = raw_w > self.max_weight
+                    if not np.any(over):
+                        break
+                    capped = np.minimum(raw_w, self.max_weight)
+                    rem = 1.0 - float(np.sum(capped))
+                    under = ~over
+                    if rem > 1e-12 and np.any(under):
+                        u_sum = float(np.sum(capped[under]))
+                        if u_sum > 1e-12:
+                            capped[under] += rem * (capped[under] / u_sum)
+                    raw_w = capped
             w[sel_arr] = raw_w
 
         turnover = 0.5 * float(np.sum(np.abs(w - prev_w)))

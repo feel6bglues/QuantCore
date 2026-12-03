@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 from collections.abc import Mapping
 
-from qcore_contracts import to_canonical_symbol
+from qcore_contracts import round_buy_shares as _contract_round_buy, round_sell_shares as _contract_round_sell, to_canonical_symbol
 from qcore_data import FreshnessValidator
 from qcore_infra import PersistentKillSwitch, atomic_write_json, read_json_locked
 
@@ -126,30 +126,13 @@ class ShadowTradingSession:
 
     @staticmethod
     def round_buy_shares(symbol: str, raw_shares: float) -> int:
-        """Round buy shares to legal A-share lots (STAR 688xxx: >=200 & 1-share step; others: 100-lot)."""
-        canon = to_canonical_symbol(symbol)
-        if raw_shares <= 0:
-            return 0
-        if canon.startswith("688"):
-            n = int(math.floor(raw_shares))
-            return n if n >= 200 else 0
-        return int(math.floor(raw_shares / 100.0)) * 100
+        """Round buy shares to legal A-share board lots via L0 `qcore_contracts.round_buy_shares`."""
+        return _contract_round_buy(symbol, raw_shares)
 
     @staticmethod
     def round_sell_shares(symbol: str, delta_shares: float, sellable_shares: int) -> int:
-        """Round sell shares to legal A-share lots (allowing full liquidation of odd lots)."""
-        if sellable_shares <= 0 or delta_shares <= 0:
-            return 0
-        if delta_shares >= sellable_shares - 1e-6:
-            return int(sellable_shares)
-        canon = to_canonical_symbol(symbol)
-        if canon.startswith("688"):
-            qty = int(math.floor(delta_shares))
-            if qty >= 200:
-                return min(qty, sellable_shares)
-            return sellable_shares if (sellable_shares < 200) else 0
-        qty = int(math.floor(delta_shares / 100.0)) * 100
-        return min(qty, sellable_shares)
+        """Round sell shares to legal A-share board lots via L0 `qcore_contracts.round_sell_shares`."""
+        return _contract_round_sell(symbol, delta_shares, sellable_shares)
 
     def plan_lot_compliant_orders(
         self,

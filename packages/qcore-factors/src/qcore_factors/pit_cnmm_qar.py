@@ -149,8 +149,12 @@ def build_pit_cnmm_qar_panel(
             ("debt_ratio", 0.20),
         ):
             sub = np.where(non_fin_2d, mats[comp_name], np.nan)
-            med = np.nanmedian(sub, axis=1, keepdims=True)
-            mad = np.nanmedian(np.abs(sub - med), axis=1, keepdims=True) * 1.4826
+            valid_r = np.any(np.isfinite(sub), axis=1)
+            med = np.full((t_len, 1), np.nan, dtype=np.float64)
+            mad = np.full((t_len, 1), np.nan, dtype=np.float64)
+            if np.any(valid_r):
+                med[valid_r] = np.nanmedian(sub[valid_r], axis=1, keepdims=True)
+                mad[valid_r] = np.nanmedian(np.abs(sub[valid_r] - med[valid_r]), axis=1, keepdims=True) * 1.4826
             scale = np.where(np.isfinite(mad) & (mad > 1e-6), mad, 1.0)
             z = np.clip((sub - med) / scale, -4.0, 4.0)
             z = np.nan_to_num(z, nan=0.0)

@@ -52,7 +52,6 @@ FREQ_TO_CATEGORY: dict[str, int] = {
 DEFAULT_CONNECT_CFG_PATHS: tuple[Path, ...] = (
     Path.home() / ".local/share/tdxcfv/drive_c/tc/connect.cfg",
     Path("/opt/apps/com.tdx.tdxcfv/files/tc/connect.cfg"),
-    Path("/home/james/Documents/Project/wyckoff/connect.cfg"),
 )
 
 DEFAULT_TDX_NODES: tuple[tuple[str, str, int], ...] = (
