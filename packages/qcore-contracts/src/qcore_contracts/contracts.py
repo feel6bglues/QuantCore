@@ -25,8 +25,6 @@ _ACTION_MAP = {
 
 def _freeze_value(val: Any) -> Any:
     """Recursively freeze mutable dict/list containers into MappingProxyType/tuple."""
-    if isinstance(val, MappingProxyType):
-        return val
     if isinstance(val, Mapping):
         return MappingProxyType({k: _freeze_value(v) for k, v in val.items()})
     if isinstance(val, list):

@@ -56,6 +56,7 @@ class TestV310AuditFixes(unittest.TestCase):
             self.assertEqual(r1.orders_filled, 1)
             self.assertEqual(r1.orders_rejected, 0)
 
+            atomic_write_json(sla, {"status": "GREEN", "expected_trade_date": "2026-11-03"})
             s2 = ShadowTradingSession(td, initial_cash=100_000.0, min_order_cny=1_000.0, cash_buffer_ratio=0.0)
             r2 = s2.run_trading_day(
                 date(2026, 11, 3),

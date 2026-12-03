@@ -183,16 +183,15 @@ def round_sell_shares(symbol: str, delta_shares: float, sellable_shares: int) ->
 
 
 def check_price_cage(price: float, ref_price: float, symbol: str, side: str) -> bool:
-    """Check ChiNext (GEM) & STAR +/-2% continuous auction price cage (P0-8)."""
+    """Check continuous auction price cage: Main/GEM/STAR +/-2%, BSE +/-5%."""
     if price <= 0 or ref_price <= 0:
         return False
     board = detect_board_type(symbol)
-    if board not in (BoardType.GEM, BoardType.STAR):
-        return True
+    cage_pct = 0.05 if board == BoardType.BSE else 0.02
     s = side.strip().upper()
     if s == "BUY":
-        return price <= round_to_fen(ref_price * 1.02)
-    return price >= round_to_fen(ref_price * 0.98)
+        return price <= round_to_fen(ref_price * (1.0 + cage_pct))
+    return price >= round_to_fen(ref_price * (1.0 - cage_pct))
 
 
 def get_stamp_duty_rate(trade_date: datetime.date | None = None) -> float:

@@ -61,6 +61,8 @@ class DynamicRiskController:
         portfolio_dd: float,
         bench_ret10: float = 0.0,
     ) -> DynamicRiskDecision:
+        # Sign-invariant drawdown normalization: accepts both signed (-0.11) and magnitude (+0.11 from broker)
+        portfolio_dd = -abs(float(portfolio_dd)) if np.isfinite(portfolio_dd) else 0.0
         v = downside_vol_ann if (np.isfinite(downside_vol_ann) and downside_vol_ann > 1e-4) else 0.16
         # Downside vol is ~0.72x total vol, so scale target accordingly
         tv_scale = min(1.0, (self.target_vol_ann * 0.72) / v)

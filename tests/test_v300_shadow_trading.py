@@ -41,6 +41,7 @@ class TestV300ShadowTrading(unittest.TestCase):
             self.assertGreater(rep1.nav_cny, 1_000_000.0)
 
             # Day 2: brand-new process instance reloads state from disk, rolls T+1, sells 688981.SH
+            atomic_write_json(sla_path, {"status": "GREEN", "expected_trade_date": "2026-11-03"})
             s2 = ShadowTradingSession(td, initial_cash=1_000_000.0, min_order_cny=5_000.0)
             rep2 = s2.run_trading_day(
                 trade_date=date(2026, 11, 3),

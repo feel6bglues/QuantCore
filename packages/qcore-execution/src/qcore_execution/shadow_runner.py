@@ -193,7 +193,7 @@ class ShadowTradingSession:
         # 1. Fail-Closed Pre-Market Gate
         self.kill_switch.assert_not_killed()
         if sla_path is not None:
-            FreshnessValidator.assert_sla_green(sla_path)
+            FreshnessValidator.assert_sla_green(sla_path, expected_trade_date=trade_date)
 
         broker, nav_history = self._load_or_init_broker(trade_date)
         open_norm = {to_canonical_symbol(k): float(v) for k, v in open_prices.items()}

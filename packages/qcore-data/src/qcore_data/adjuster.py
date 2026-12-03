@@ -18,6 +18,8 @@ class CorporateActionAdjuster:
 
     Guarantees:
     - Fail-Closed on missing/empty GBBQ baseline or invalid factors.
+    - Chains `prev_close -> ex_price` sequentially when multiple corporate actions
+      occur during a single trading suspension and map to the same resumption bar.
     - Computes `adj_volume = volume / adj_factor` so `adj_close * adj_volume == close * volume`
       (prevents split-day VR5/VR10 volume-ratio spikes).
     - No module-level frozen `REAL_TODAY` constant.
@@ -65,13 +67,14 @@ class CorporateActionAdjuster:
         if events is not None and not events.empty:
             dates = out["date"].to_numpy()
             closes = out["close"].to_numpy(dtype=np.float64)
-            cum_factor = 1.0
+            last_idx = -1
+            chained_prev_close = 0.0
             for row in events.itertuples(index=False):
                 ev_dt = np.datetime64(row.date)
                 idx = int(np.searchsorted(dates, ev_dt, side="left"))
                 if idx <= 0 or idx >= n:
                     continue
-                prev_close = closes[idx - 1]
+                prev_close = chained_prev_close if idx == last_idx else float(closes[idx - 1])
                 if prev_close <= 0:
                     continue
                 # Exchange ex-rights formula: (prev_close - cash + rights * r_price) / (1 + split + rights)
@@ -82,8 +85,9 @@ class CorporateActionAdjuster:
                 if ex_price <= 0:
                     raise ValueError(f"Non-positive ex-rights price={ex_price} for {symbol}")
                 step_ratio = prev_close / ex_price
-                cum_factor *= step_ratio
                 factors[idx:] *= step_ratio
+                last_idx = idx
+                chained_prev_close = ex_price
 
         if not np.isfinite(factors).all() or (factors <= 0).any():
             raise ValueError(f"Invalid non-positive/non-finite adjustment factors for {symbol}")

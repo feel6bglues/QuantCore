@@ -264,11 +264,28 @@ class FreshnessValidator:
         return report
 
     @staticmethod
-    def assert_sla_green(sla_path: Path | str) -> dict[str, object]:
+    def assert_sla_green(
+        sla_path: Path | str,
+        *,
+        expected_trade_date: date | str | None = None,
+    ) -> dict[str, object]:
         p = Path(sla_path)
         if not p.exists():
             raise DataStorageError(f"SLA gate file missing (Fail-Closed): {p}")
         data = read_json_locked(p)
         if not isinstance(data, dict) or data.get("status") != "GREEN":
             raise DataStorageError(f"SLA gate RED or corrupt (Fail-Closed): {data}")
+        if expected_trade_date is not None:
+            exp_dt = date.fromisoformat(expected_trade_date) if isinstance(expected_trade_date, str) else expected_trade_date
+            raw_sla_dt = data.get("expected_trade_date")
+            if not isinstance(raw_sla_dt, str) or not raw_sla_dt:
+                raise DataStorageError(f"SLA gate missing expected_trade_date (Fail-Closed): {data}")
+            try:
+                sla_dt = date.fromisoformat(raw_sla_dt)
+            except ValueError as exc:
+                raise DataStorageError(f"SLA gate corrupt expected_trade_date: {raw_sla_dt}") from exc
+            if sla_dt < exp_dt:
+                raise DataStorageError(
+                    f"SLA gate STALE (Fail-Closed): sla_date={sla_dt.isoformat()} < expected={exp_dt.isoformat()}"
+                )
         return data

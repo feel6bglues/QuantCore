@@ -273,7 +273,7 @@ class ZCNMMCalculator:
         raw_feats = {
             "accrual_ratio": (np_ttm - ocf_ttm) / total_assets,
             "receivables_to_rev": receivables / rev_ttm,
-            "ocf_to_net_profit": ocf_ttm / (abs(np_ttm) + 1e-6),
+            "ocf_to_net_profit": (ocf_ttm / (np_ttm + 1e-6)) if np_ttm > 0 else min(0.0, ocf_ttm / (abs(np_ttm) + 1e-6)),
             "debt_to_assets": total_liab / total_assets,
         }
 

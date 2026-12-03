@@ -49,8 +49,9 @@ class PositionSizer:
         target_vol: float | None = None,
     ) -> PositionSizeResult:
         canon = to_canonical_symbol(symbol)
-        # P0 Fix: circuit breaker MUST overwrite suggested_weight (建议仓位) to 0.0
-        if circuit_breaker_active or current_drawdown >= self.max_drawdown_break:
+        # P0 Fix: circuit breaker MUST overwrite suggested_weight (建议仓位) to 0.0 (sign-invariant drawdown)
+        dd_mag = abs(float(current_drawdown)) if math.isfinite(current_drawdown) else self.max_drawdown_break
+        if circuit_breaker_active or dd_mag >= self.max_drawdown_break:
             return PositionSizeResult(
                 symbol=canon,
                 suggested_weight=0.0,

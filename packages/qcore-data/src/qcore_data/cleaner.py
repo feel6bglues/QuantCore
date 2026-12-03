@@ -27,13 +27,13 @@ class DataCleaner:
         # Preserve amount NaN untouched — NEVER synthesize close * volume
         out = out.dropna(subset=["date", "close"])
         out["date"] = pd.to_datetime(out["date"])
+        # Strictly sort chronologically & deduplicate BEFORE causal ffill to forbid reverse-fill lookahead
+        out = out.sort_values("date", kind="mergesort").drop_duplicates(subset=["date"], keep="last").reset_index(drop=True)
 
         # Causal ffill ONLY (forbids bfill lookahead)
         for col in ("open", "high", "low"):
             if col in out.columns:
                 out[col] = out[col].ffill()
-
-        out = out.drop_duplicates(subset=["date"], keep="last").sort_values("date").reset_index(drop=True)
 
         repaired = {"high": 0, "low": 0}
         if {"open", "high", "low", "close"}.issubset(out.columns):
