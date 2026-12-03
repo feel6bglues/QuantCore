@@ -51,6 +51,14 @@ _METRIC_ALIASES: dict[str, str] = {
     "revenue": "revenue",
     "z_cnmm": "z_cnmm",
     "财务排雷分": "z_cnmm",
+    "毛利率": "gross_margin",
+    "销售毛利率": "gross_margin",
+    "净利率": "net_margin",
+    "净利润": "net_profit",
+    "资产负债率": "debt_ratio",
+    "股息率": "dividend_yield",
+    "换手率": "turnover_rate",
+    "总市值": "market_cap",
     "atr14": "atr14",
     "atr_14": "atr_14",
     "rsi14": "rsi14",
@@ -60,12 +68,14 @@ _METRIC_ALIASES: dict[str, str] = {
 }
 
 _INLINE_ASCII_RE = re.compile(
-    r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]{1,32})\s*(?:[:=]|为|约为|高达)?\s*([-+]?\d+(?:\.\d+)?)\s*(%|亿元|万元|亿|万|倍)?"
+    r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]{1,32})\s*([:=：]|为|约为|高达)?\s*([-+]?\d+(?:\.\d+)?)\s*(%|亿元|万元|亿|万|倍)?"
 )
 _INLINE_CN_RE = re.compile(
-    r"(市盈率(?:\(TTM\))?|动态市盈率|市净率|净资产收益率|收盘价|营业收入|营收|财务排雷分)\s*(?:[:=：]|为|约为|高达|约)?\s*([-+]?\d+(?:\.\d+)?)\s*(%|亿元|万元|亿|万|倍)?"
+    r"(市盈率(?:\(TTM\))?|动态市盈率|市净率|净资产收益率|收盘价|营业收入|营收|财务排雷分|销售毛利率|毛利率|净利率|净利润|资产负债率|股息率|换手率|总市值)\s*(?:[:=：]|为|约为|高达|约)?\s*([-+]?\d+(?:\.\d+)?)\s*(%|亿元|万元|亿|万|倍)?"
 )
 _NUM_UNIT_RE = re.compile(r"([-+]?\d+(?:\.\d+)?)\s*(%|亿元|万元|亿|万|倍)?")
+_TABLE_VAL_RE = re.compile(r"^(?:约\s*)?([-+]?\d+(?:\.\d+)?)\s*(%|亿元|万元|亿|万|倍|元)?$")
+_TICKER_OR_DATE_RE = re.compile(r"^(?:\d{6}\.(?:SH|SZ|BJ)|\d{4}[-/]\d{2}[-/]\d{2}|\d{4}Q[1-4])$", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,9 +145,9 @@ def _flatten_packet_numbers(packet: GateEvidencePacket) -> dict[str, float]:
     return truth
 
 
-def _extract_reported_numbers(report_text: str) -> list[tuple[str, float, str | None, str]]:
-    """Parse numeric claims from arbitrary-column Markdown tables, ASCII KV, and Chinese prose."""
-    claims: list[tuple[str, float, str | None, str]] = []
+def _extract_claims(report_text: str) -> list[tuple[str, float, str | None, str, bool]]:
+    """Parse numeric claims as `(key, val, unit, loc, explicit_claim)`."""
+    claims: list[tuple[str, float, str | None, str, bool]] = []
 
     # 1. Arbitrary-column Markdown tables: scan adjacent (label_cell, value_cell) pairs on every row
     for line in report_text.splitlines():
@@ -150,40 +160,50 @@ def _extract_reported_numbers(report_text: str) -> list[tuple[str, float, str | 
         for i in range(len(cells) - 1):
             label = cells[i]
             val_cell = cells[i + 1]
-            if not label or _NUM_UNIT_RE.fullmatch(label):
+            if not label or _NUM_UNIT_RE.fullmatch(label) or _TICKER_OR_DATE_RE.fullmatch(val_cell):
                 continue
-            m = _NUM_UNIT_RE.search(val_cell)
+            m = _TABLE_VAL_RE.fullmatch(val_cell)
             if m:
+                unit = None if m.group(2) == "元" else m.group(2)
                 try:
-                    claims.append((_normalize_key(label), float(m.group(1)), m.group(2), "table"))
+                    claims.append((_normalize_key(label), float(m.group(1)), unit, "table", True))
                 except ValueError:
                     pass
 
-    # 2. Inline ASCII KV pairs
+    # 2. Inline ASCII KV pairs (unknown keys require explicit separator or known alias)
     for m in _INLINE_ASCII_RE.finditer(report_text):
-        key_raw = _normalize_key(m.group(1))
+        raw_token = m.group(1)
+        sep = m.group(2)
+        key_raw = _normalize_key(raw_token)
+        explicit = bool(sep) or (raw_token.lower() in _METRIC_ALIASES)
         try:
-            claims.append((key_raw, float(m.group(2)), m.group(3), "text"))
+            claims.append((key_raw, float(m.group(3)), m.group(4), "text", explicit))
         except ValueError:
             pass
 
-    # 3. Inline Chinese financial expressions
+    # 3. Inline Chinese financial expressions (always explicit financial metric terms)
     for m in _INLINE_CN_RE.finditer(report_text):
         key_raw = _normalize_key(m.group(1))
         try:
-            claims.append((key_raw, float(m.group(2)), m.group(3), "text"))
+            claims.append((key_raw, float(m.group(2)), m.group(3), "text", True))
         except ValueError:
             pass
 
     return claims
 
 
+def _extract_reported_numbers(report_text: str) -> list[tuple[str, float, str | None, str]]:
+    """Parse numeric claims from arbitrary-column Markdown tables, ASCII KV, and Chinese prose."""
+    return [(k, v, u, loc) for k, v, u, loc, _ in _extract_claims(report_text)]
+
+
 class HallucinationGuard:
     """Zero-tolerance semantic and numerical auditor for AI-generated reports."""
 
-    def __init__(self, rel_tol: float = 1e-3, abs_tol: float = 1e-2) -> None:
+    def __init__(self, rel_tol: float = 1e-3, abs_tol: float = 1e-2, strict_unknown_metrics: bool = True) -> None:
         self.rel_tol = float(rel_tol)
         self.abs_tol = float(abs_tol)
+        self.strict_unknown_metrics = bool(strict_unknown_metrics)
 
     def audit(
         self,
@@ -241,7 +261,7 @@ class HallucinationGuard:
                         violations.append(f"METRIC_MISMATCH:{kl}:got={fv},expected={truth[kl]}")
 
         # 4. Free-text (ASCII + Chinese) & arbitrary-column Markdown table zero-tolerance audit
-        for key, raw_val, unit, loc in _extract_reported_numbers(report_text):
+        for key, raw_val, unit, loc, explicit_claim in _extract_claims(report_text):
             if not math.isfinite(raw_val):
                 violations.append(f"NON_FINITE_{loc.upper()}:{key}")
                 continue
@@ -254,6 +274,8 @@ class HallucinationGuard:
                     violations.append(
                         f"NUMERIC_MISMATCH_{loc.upper()}:{key}:got={val},expected={expected}"
                     )
+            elif self.strict_unknown_metrics and explicit_claim:
+                violations.append(f"UNVERIFIED_METRIC_{loc.upper()}:{key}={raw_val}")
 
         passed = len(violations) == 0
         return LintResult(

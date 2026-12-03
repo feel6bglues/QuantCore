@@ -10,6 +10,7 @@ Implements `BrokerExecutionProtocol` with:
 
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
@@ -67,11 +68,11 @@ class SQLiteOrderLedger:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA synchronous=FULL;")
         return conn
 
     def _init_schema(self) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS orders (
@@ -93,7 +94,7 @@ class SQLiteOrderLedger:
             )
 
     def upsert_order(self, order: LiveOrder) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 """
                 INSERT INTO orders (
@@ -118,12 +119,12 @@ class SQLiteOrderLedger:
             )
 
     def get_order(self, order_id: str) -> LiveOrder | None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,)).fetchone()
         return self._row_to_order(row) if row else None
 
     def list_open_orders(self) -> list[LiveOrder]:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             rows = conn.execute(
                 "SELECT * FROM orders WHERE status IN ('PENDING_NEW', 'OPEN', 'PARTIALLY_FILLED', 'PENDING_CANCEL')"
             ).fetchall()
@@ -178,6 +179,8 @@ class PaperBrokerGateway:
         *,
         ref_price: float | None = None,
         prev_close: float | None = None,
+        name: str | None = None,
+        is_st: bool = False,
         tag: str = "",
         fill_ratio: float = 1.0,
         now_epoch: float | None = None,
@@ -198,7 +201,11 @@ class PaperBrokerGateway:
             return self._record_rejected(order_id, canon, side_u, shares, limit_price, tag, now, "PRICE_CAGE_BREACH")
 
         if prev_close is not None:
-            lim = check_limit_status(limit_price, prev_close, canon)
+            if is_st:
+                eff_name: str | None = name if (name is not None and "ST" in name.upper()) else f"ST{name or ''}"
+            else:
+                eff_name = name
+            lim = check_limit_status(limit_price, prev_close, canon, name=eff_name)
             if lim.limit_up_price and limit_price > lim.limit_up_price:
                 return self._record_rejected(order_id, canon, side_u, shares, limit_price, tag, now, "ABOVE_LIMIT_UP")
             if lim.limit_down_price and limit_price < lim.limit_down_price:
