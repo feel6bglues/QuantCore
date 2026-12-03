@@ -1,0 +1,60 @@
+[ml_last_day_finite] 0
+[ml_t_minus_11_finite] 30
+[ml_oos_dates] 158
+[rebalancer_n_holdings] 5
+[rebalancer_sum_weights] 1.0
+[rebalancer_max_weight] 0.2
+[rebalancer_cap_is_0.10] False
+[star_sell_298_to_235_allowed] False
+[star_sell_full_odd_allowed] True
+[star_buy_237_allowed] True
+[shadow_round_buy_BSE_250] 200
+[contract_round_buy_BSE_250] 250
+[shadow_round_sell_STAR689] 200
+[stale_sla_accepted] True
+[cleaner_filled_open_1202] 10.0
+[cleaner_expected_open_1201] 8.0
+[survival_mask_on_all_nan_amount] True
+[st_limit_status_109_of_100] True
+[non_st_limit_status_109_of_100] False
+[gateway_st_order_status] FILLED
+[zcnmm_positive_ocf_z] -0.1715
+[zcnmm_negative_ocf_z] 0.2434
+[zcnmm_positive_ocf_lower_risk_than_negative] True
+[index_implied_avg_price_amount_over_volume] 1744.92
+[index_close] 3667.76
+[pit_a_rows] 257190
+[pit_a_unique_symbol_period] 257190
+[pit_a_rows_per_symbol] 46.1
+[calendar_next_after_last_started] call in subprocess timeout below
+{
+  "ml_last_day_finite": 0,
+  "ml_t_minus_11_finite": 30,
+  "ml_oos_dates": 158,
+  "rebalancer_n_holdings": 5,
+  "rebalancer_sum_weights": 1.0,
+  "rebalancer_max_weight": 0.2,
+  "rebalancer_cap_is_0.10": false,
+  "star_sell_298_to_235_allowed": false,
+  "star_sell_full_odd_allowed": true,
+  "star_buy_237_allowed": true,
+  "shadow_round_buy_BSE_250": 200,
+  "contract_round_buy_BSE_250": 250,
+  "shadow_round_sell_STAR689": 200,
+  "stale_sla_accepted": true,
+  "cleaner_filled_open_1202": 10.0,
+  "cleaner_expected_open_1201": 8.0,
+  "survival_mask_on_all_nan_amount": true,
+  "st_limit_status_109_of_100": true,
+  "non_st_limit_status_109_of_100": false,
+  "gateway_st_order_status": "FILLED",
+  "zcnmm_positive_ocf_z": -0.1715,
+  "zcnmm_negative_ocf_z": 0.2434,
+  "zcnmm_positive_ocf_lower_risk_than_negative": true,
+  "index_implied_avg_price_amount_over_volume": 1744.92,
+  "index_close": 3667.76,
+  "pit_a_rows": 257190,
+  "pit_a_unique_symbol_period": 257190,
+  "pit_a_rows_per_symbol": 46.1,
+  "calendar_next_after_last_started": "call in subprocess timeout below"
+}
